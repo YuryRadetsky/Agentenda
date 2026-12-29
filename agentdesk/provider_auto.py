@@ -28,12 +28,16 @@ def summary(conn,rid):
     plan=json.loads(row['manifest']);jobs=[dict(r) for r in conn.execute('''SELECT j.id,j.task_id,j.status,j.provider,j.role FROM provider_auto_jobs a JOIN provider_jobs j ON j.id=a.job_id WHERE a.run_id=? ORDER BY j.created_at,j.id''',(rid,))]
     return {'state':row['state'],'note':row['note'],'expires_at':row['expires_at'],'max_calls':plan['max_calls'],'remaining':max(0,plan['max_calls']-len(jobs)),'jobs':jobs}
 
+from .model_routing import select_model
+
+
 class ProviderAuto:
     def __init__(self,store,clock=time.time):self.store=store;self.clock=clock
     def _policy(self,conn,rid,max_calls,timeout):
         if type(max_calls) is not int or not 1<=max_calls<=4 or type(timeout) is not int or timeout not in (30,60,90,120):raise ValueError('Choose a bounded call count and time limit')
         run=conn.execute('SELECT r.*,p.name project_name,p.path FROM runs r JOIN projects p ON p.id=r.project_id WHERE r.id=?',(rid,)).fetchone()
         if not run:raise ValueError('Unknown task')
+        if conn.execute('SELECT 1 FROM adaptive_routes WHERE run_id=?',(rid,)).fetchone():raise ValueError('Use the approved adaptive route controls')
         plan=json.loads(run['snapshot']).get('orchestration');
         if not plan:raise ValueError('Create a task from a goal before enabling supervised execution')
         brief='\n'.join(x for x in (plan['goal'],('Ограничения: '+plan['constraints']) if plan.get('constraints') else '') if x)
@@ -47,7 +51,7 @@ class ProviderAuto:
             code=bool(run['path']) and (kind in ('development','debug') and task['step_key'] in ('produce','review','verify') or role in ('engineer','developer','ios-developer') and task['step_key'] not in ('plan','review','verify','test'))
             if code or task['status']!='pending' or a.get('availability')!='registered' or provider not in ('codex','claude') or not a.get('digest') or spec['roles']!=[role] or role in ('owner','main-session'):
                 manual.append({'task_id':task['id'],'title':spec['title'],'reason':'code_or_check_requires_explicit_approval' if code else 'owner_or_unregistered'});continue
-            entries.append({'task_id':task['id'],'title':spec['title'],'epoch':task['attempt']+1,'provider':provider,'role':role,'model':a['model'],'digest':a['digest']})
+            entries.append({'task_id':task['id'],'title':spec['title'],'epoch':task['attempt']+1,'provider':provider,'role':role,'model':select_model(provider,a['model'],task['step_key'],spec,brief),'digest':a['digest']})
         if not entries:raise ValueError('No registered eligible text stages; select a registered provider role first')
         return {'run_id':rid,'project_id':run['project_id'],'project_name':run['project_name'],'snapshot_digest':fingerprint(json.loads(run['snapshot'])),'brief':brief,'tasks':entries,'manual_tasks':manual,
                 'max_calls':min(max_calls,len(entries)),'requested_max_calls':max_calls,'timeout_seconds':timeout,'duration_seconds':TTL,'scope':'text_drafts_only','dependencies':'owner_reviewed_reports_only','dispatch_independent_ready_stages':True,'project_files':False,'auto_accept':False,'retry':False}
@@ -59,10 +63,23 @@ class ProviderAuto:
         manifest=policy|{'providers':providers};return {'manifest':manifest,'fingerprint':fingerprint(manifest)}
     def start(self,rid,max_calls,timeout,expected):
         from .store import now
-        report=self.preview(rid,max_calls,timeout);manifest=report['manifest']
+        def existing(conn):
+            row=conn.execute('SELECT fingerprint,manifest FROM provider_auto_grants WHERE run_id=?',(rid,)).fetchone()
+            if not row:return None
+            saved=json.loads(row['manifest'])
+            if expected!=row['fingerprint'] or type(max_calls) is not int or type(timeout) is not int or saved['requested_max_calls']!=max_calls or saved['timeout_seconds']!=timeout:raise ValueError('Grant already exists; no new request authorized')
+            return summary(conn,rid)
+        with self.store.connection() as conn:
+            if (prior:=existing(conn)) is not None:return prior
+        try:report=self.preview(rid,max_calls,timeout)
+        except ValueError:
+            with self.store.connection() as conn:
+                if (prior:=existing(conn)) is not None:return prior
+            raise
+        manifest=report['manifest']
         if expected!=report['fingerprint']:raise ValueError('Plan, provider or grant changed; review again')
         with self.store.connection(True) as conn:
-            if summary(conn,rid):raise ValueError('Grant already exists')
+            if (prior:=existing(conn)) is not None:return prior
             current=self._policy(conn,rid,max_calls,timeout)|{'providers':manifest['providers']}
             if fingerprint(current)!=expected:raise ValueError('Task plan changed before approval')
             conn.execute('INSERT INTO provider_auto_grants VALUES (?,?,?,?,?,?,?)',(rid,'active',json.dumps(current,ensure_ascii=False),expected,self.clock()+TTL,'waiting',now()))
@@ -144,8 +161,10 @@ class ProviderAuto:
             if q.conflict(conn,t['id']):self._state(conn,row,'active','other_execution');return
             _,_,spec,definition=q.eligibility(conn,t['id'],a['provider'],a['role'])
             cli=grant['providers'][a['provider']]
-            if definition['digest']!=a['digest'] or definition['model']!=a['model'] or binary_identity(cli['identity']['path'])!=cli['identity'] or a['provider']=='claude' and claude_profile()!=cli.get('auth_profile','default'):raise ValueError('Provider or definition changed')
-            job=q.plan_in(conn,t['id'],a['provider'],a['role'],grant['brief'],grant['timeout_seconds'],True,cli);q.queue_in(conn,q.row(conn,job['id']),'Covered by bounded run authorization')
+            if definition['digest']!=a['digest'] or select_model(a['provider'],definition['model'],t['step_key'],spec,grant['brief'])!=a['model'] or binary_identity(cli['identity']['path'])!=cli['identity'] or a['provider']=='claude' and claude_profile()!=cli.get('auth_profile','default'):raise ValueError('Provider or definition changed')
+            job=q.plan_in(conn,t['id'],a['provider'],a['role'],grant['brief'],grant['timeout_seconds'],True,cli)
+            if job['model']!=a['model']:raise ValueError('Model changed since approval')
+            q.queue_in(conn,q.row(conn,job['id']),'Covered by bounded run authorization')
             conn.execute('INSERT INTO provider_auto_jobs VALUES (?,?,?,?)',(rid,t['id'],a['epoch'],job['id']));self.store.event(conn,rid,t['id'],'auto_provider_queued',{'job_id':job['id'],'provider':a['provider'],'role':a['role']});self._state(conn,row,'active','running');return job['id']
         self._state(conn,row,'active','owner_review' if awaiting_owner else 'manual_step' if manual_ready else 'waiting')
         return None

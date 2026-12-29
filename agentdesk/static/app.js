@@ -43,7 +43,7 @@ async function refresh({passive=false}={}){
 }
 function go(target,{fromHistory=false}={}){
     if(!data||!Object.hasOwn(labels,target))return;
-    if(!fromHistory&&(page!==target||revealTeam||["#team","#graph","#timeline"].includes(location.hash)))history.pushState({page:target},"","#"+target);
+    if(!fromHistory&&(page!==target||revealTeam||graphRunId()||["#team","#graph","#timeline"].includes(location.hash)))history.pushState({page:target},"","#"+target);
     document.title=labels[target]+" — Agentenda";
     page=target;
     for(const b of document.querySelectorAll(".nav")){const active=b.dataset.page===target||(target==="workflows"&&b.dataset.page==="overview");b.classList.toggle("active",active);if(active)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");}$("#crumb").textContent=labels[target];render();window.scrollTo(0,0);if(target==="agents"&&!registryReport&&!registryLoading)loadDoctor();if(target==="live"){loadLive();loadLifecycle();loadManagedLive();}if(target==="activity")loadHistory();}
@@ -278,7 +278,7 @@ function providerPlan(task,run){
     modal(DeskI18n.t("Подготовить запуск агента"),[summary,field(DeskI18n.t("Задание"),brief),advancedFields(field(DeskI18n.t("Провайдер"),provider),field(DeskI18n.t("Роль"),role),field(DeskI18n.t("Время выполнения"),timeout),task.spec.dependencies.length?checkBox("include_dependencies",DeskI18n.t("Передать принятые отчеты зависимостей"),true):null),el("div","warn-box",DeskI18n.t("На этом шаге модель не запускается. Сначала увидишь точные данные и сможешь согласовать один вызов."))],DeskI18n.t("Показать запрос"),async f=>{const job=await api("/api/tasks/"+task.id+"/provider/plan",{provider:f.provider,role:f.role,brief:f.brief,timeout_seconds:Number(f.timeout_seconds),include_dependencies:!!f.include_dependencies});return ()=>showProviderDetail(job);});
 }
 function showProviderDetail(j){
-    if(j.status==="succeeded"&&j.task_current&&!j.adopted_at){adoptProvider(j);return;}
+    if(j.status==="succeeded"&&j.task_current&&!j.adopted_at&&!j.adoption_blocked){adoptProvider(j);return;}
     const [label,style]=providerStates[j.status]||[j.status,""],m=j.manifest;
     const fields=[put(el("div","tags"),pill(label,style),pill(providerTitle(j.provider),"purple"),pill(j.role)),el("p","sub",m.version+DeskI18n.t(" · модель ")+(j.model||"inherit")+" · "+j.timeout_seconds+DeskI18n.t(" сек.")),el("p","mini",m.definition_source==="registered_definition"?DeskI18n.t("Зарегистрированная роль: инструкции зафиксированы в запросе."):m.definition_source==="catalog_definition"?DeskI18n.t("Роль из каталога: только текст, инструкции показаны ниже. Установка в клиенте и доступ к файлам не предоставляются."):DeskI18n.t("Виртуальная роль: инструкции по умолчанию, без внешнего определения."))];
     if(j.task_current===false)fields.push(el("div","warn-box",DeskI18n.t("Попытка задачи изменилась. Этот черновик нельзя запустить или принять.")));
@@ -288,7 +288,7 @@ function showProviderDetail(j){
         if(j.task_current===false){modal(DeskI18n.t("Вызов устарел"),fields,DeskI18n.t("Закрыть"),async()=>{});return;}
         modal(DeskI18n.t("Разрешить один вызов ")+providerTitle(j.provider),fields,DeskI18n.t("Согласовать и запустить"),()=>api("/api/provider/"+j.id+"/action",{action:"approve",expected:j.fingerprint}));return;
     }
-    if(j.status==="succeeded"){const area=el("textarea","prompt-area");area.readOnly=true;area.value=j.draft;fields.push(el("p","sub",DeskI18n.t("Токены по отчету провайдера: ")+(j.usage?.input_tokens??"—")+" / "+(j.usage?.output_tokens??"—")),el("div","warn-box",DeskI18n.t("Черновик не является доказательством выполнения или тестирования кода.")),area);if(j.task_current&&!j.adopted_at)fields.push(btn(DeskI18n.t("Проверить и передать в процесс"),"primary",()=>{closeModal();adoptProvider(j);}));modal(DeskI18n.t("Результат провайдера"),fields,DeskI18n.t("Закрыть"),async()=>{});return;}
+    if(j.status==="succeeded"){const area=el("textarea","prompt-area");area.readOnly=true;area.value=j.draft;fields.push(el("p","sub",DeskI18n.t("Токены по отчету провайдера: ")+(j.usage?.input_tokens??"—")+" / "+(j.usage?.output_tokens??"—")),el("div","warn-box",DeskI18n.t("Черновик не является доказательством выполнения или тестирования кода.")),area);if(j.adoption_blocked)fields.push(el("div","warn-box",DeskI18n.t("Этот ответ не прошёл проверку или был заменён. Он доступен для сравнения.")));else if(j.task_current&&!j.adopted_at)fields.push(btn(DeskI18n.t("Проверить и передать в процесс"),"primary",()=>{closeModal();adoptProvider(j);}));modal(DeskI18n.t("Результат провайдера"),fields,DeskI18n.t("Закрыть"),async()=>{});return;}
     modal(DeskI18n.t("Вызов провайдера"),fields,DeskI18n.t("Закрыть"),async()=>{});
 }
 function adoptProvider(j){const report=el("textarea","prompt-area");report.name="report";report.value=j.draft;report.maxLength=4000;report.required=true;const note=el("textarea");note.name="review_note";note.required=true;note.maxLength=1000;note.placeholder=DeskI18n.t("Что проверено и что необходимо уточнить?");const verdict=j.quality_gate?choice("verdict",[["",DeskI18n.t("Выбери результат")],["pass",DeskI18n.t("Пройдено")],["changes_required",DeskI18n.t("Нужна доработка")]]):null;const approve=j.approval_required===true;
@@ -350,6 +350,7 @@ function taskCard(task,run){
 }
 function overview(){
     const root=put(el("div","workflow-dashboard"),headline(DeskI18n.t("Задачи"),DeskI18n.t("Следующий шаг, исполнитель и результат в одном месте.")));
+    const adaptiveLink=el("a","run-graph-link",DeskI18n.t("Адаптивный маршрут"));adaptiveLink.href="/adaptive";root.append(adaptiveLink);
     if(!data.runs.length){
         root.append(put(el("div","live-empty"),el("div","empty-icon","＋"),el("h2","",DeskI18n.t("Создай первую задачу")),el("p","sub",DeskI18n.t("Опиши цель и выбери проект. Agentenda предложит команду и последовательность действий.")),btn(DeskI18n.t("Новая задача"),"primary",()=>createPlan())));
         return root;
@@ -372,7 +373,7 @@ function overview(){
     const virtual=!project(selected.project_id)?.path;
     if(virtual){const automation=fold(DeskI18n.t("Автовыполнение локальных черновиков"),"run-auto:"+selected.id,false);automation.append(dispatcherPanel(selected));root.append(automation);}
     const advanced=fold(DeskI18n.t("Дополнительные инструменты"),selected.id+":advanced",false);advanced.id="task-advanced";if((data.provider_jobs||[]).some(j=>j.run_id===selected.id))advanced.append(providerPanel(selected));if(virtual&&(data.local_jobs||[]).some(j=>j.run_id===selected.id))advanced.append(localPanel(selected));advanced.append(dynamicTeam(selected));if(virtual)advanced.append(executionPanel(selected));else advanced.append(btn(DeskI18n.t("Отдельная рабочая копия без задачи"),"secondary",()=>location.assign("/worktrees")));root.append(advanced);
-    const history=fold(DeskI18n.t("Последние события по процессу"),selected.id+":history",false);history.append(eventList(data.events.filter(e=>e.run_id===selected.id),10));root.append(history);
+    const history=fold(DeskI18n.t("Последние события по процессу"),selected.id+":history",false);history.append(graphLink(selected.id),eventList(data.events.filter(e=>e.run_id===selected.id),10));root.append(history);
     return root;
 }
 const delegationLabels={blocked:[DeskI18n.t("Исполнитель · вызов запрещен"),""],declared:[DeskI18n.t("Agent/Task объявлен"),"green"],inherited:[DeskI18n.t("Права наследуются"),"amber"],unverified:[DeskI18n.t("Права не подтверждены"),"amber"]};
@@ -530,13 +531,132 @@ const historyStates={...managedHistoryStatus(),passed:DeskI18n.t("Тест пр�
 function managedHistoryStatus(){return {running:DeskI18n.t("Выполнение"),starting:DeskI18n.t("Подготовка"),cancelling:DeskI18n.t("Остановка запрошена"),needs_review:DeskI18n.t("Нужно проверить"),awaiting_approval:DeskI18n.t("Ожидает решения"),failed:DeskI18n.t("Ошибка"),interrupted_unknown:DeskI18n.t("Нет подтверждения"),needs_attention:DeskI18n.t("Нужна проверка"),obsolete:DeskI18n.t("Устарело"),prepared:DeskI18n.t("Подготовлено"),applied:DeskI18n.t("Изменения применены"),released:DeskI18n.t("Освобождено"),cancelled:DeskI18n.t("Остановлено")};}
 function historyProviderName(p){return {codex:"Codex",claude:"Claude Code",local:DeskI18n.t("Локально"),manual:"Agentenda"}[p]||"Agentenda";}
 function historyOpen(e){if(e.job_kind==="worktree"&&/^[a-f0-9]{32}$/.test(e.job_id||"")){location.assign("/worktrees#job="+e.job_id);return;}if(e.job_kind==="provider"&&/^[a-f0-9]{16}$/.test(e.job_id||""))return openProviderJob(e.job_id);if(e.job_kind==="local"&&/^[a-f0-9]{16}$/.test(e.job_id||""))return openLocalJob(e.job_id);if(e.run_id&&data.runs.some(r=>r.id===e.run_id)){activeRun=e.run_id;go("overview");}}
+let runGraphData=null,runGraphError="",runGraphRequest=0;
+function graphRunId(){
+    return location.hash.match(/^#graph\?run=([a-f0-9]{16})$/)?.[1]||"";
+}
+function graphLink(runId){
+    if(!/^[a-f0-9]{16}$/.test(runId||""))return null;
+    const link=el("a","run-graph-link",DeskI18n.t("Граф запуска"));
+    link.href="#graph?run="+runId;
+    return link;
+}
+async function loadRunGraph(){
+    const id=graphRunId();
+    if(!id||page!=="activity"||$("#modal").open)return;
+    const request=++runGraphRequest;
+    let next,error="";
+    try{next=await api("/api/history/graph",{run_id:id});}
+    catch(e){error=e.message;}
+    if(page!=="activity"||graphRunId()!==id||request!==runGraphRequest)return;
+    const changed=error!==runGraphError||JSON.stringify(runGraphData)!==JSON.stringify(next);
+    runGraphData=next;runGraphError=error;
+    if(changed)render();
+}
+function runGraph(){
+    const root=el("section","orbit-space run-graph");
+    const graph=runGraphData?.run_id===graphRunId()?runGraphData:null;
+    const back=btn("← "+DeskI18n.t("История"),"orbit-back",()=>go("activity"));
+    const heading=put(el("div","orbit-heading"),put(el("div"),el("h1","",DeskI18n.t("Граф запуска")),
+        put(el("div","orbit-caption"),back,el("span","",graphRunId()))),btn(DeskI18n.t("Обновить"),"small-btn",loadRunGraph));
+    root.append(heading);
+    if(runGraphError)return put(root,el("p","warn-box",DeskI18n.t("Не удалось открыть этот запуск.")));
+    if(!graph)return put(root,el("p","sub",DeskI18n.t("Загружаем историю…")));
+    root.append(el("p","sub",graph.project_name+" · "+graph.title));
+    const fmt=n=>Number.isInteger(n)?n.toLocaleString(DeskI18n.locale):"—";
+    const labels={active:DeskI18n.t("Маршрут активен"),awaiting_owner:DeskI18n.t("Ожидает решения"),
+        accepted:DeskI18n.t("Принято"),expired:DeskI18n.t("Лимит времени истек"),queued:DeskI18n.t("В очереди"),checking:DeskI18n.t("Проверка"),stopped:DeskI18n.t("Остановлено")};
+    for(const r of graph.routes||[]){
+        const desc=[DeskI18n.t("Резерв вызовов")+" "+fmt(r.reserved)+"/"+fmt(r.limit),
+            r.kind==="worktree"?DeskI18n.t("Изолированное выполнение кода"):DeskI18n.t("Адаптивный маршрут")];
+        if(r.adoption_status==="applied")desc.push(DeskI18n.t("Изменения применены"));
+        if(r.owner_recorded)desc.push(DeskI18n.t("Результат записан владельцем"));
+        const routeCard=put(el("div","graph-route-evidence"),pill(labels[r.phase]||managedLabels[r.phase]?.[0]||DeskI18n.t("Неизвестно"),
+            ["interrupted_unknown","stopped","cancelled"].includes(r.phase)?"amber":""),el("span","mini",desc.join(" · ")));
+        if(r.kind==="adaptive"){const link=el("a","run-graph-link",DeskI18n.t("Адаптивный маршрут"));link.href="/adaptive#run="+graph.run_id;routeCard.append(link);}
+        root.append(routeCard);
+    }
+    if(!graph.jobs.length)return put(root,el("p","card empty",DeskI18n.t("В этом запуске еще нет попыток выполнения.")));
+    const m=graph.summary,summary=el("div","adaptive-summary");
+    const partial=m.reported_attempts!==m.attempts||!!m.unconfirmed_dispatches;
+    const checks=m.checks_total?m.checks_passed+" / "+m.checks_total:"—";
+    for(const [label,value] of [
+        [partial?DeskI18n.t("Учтённые токены"):DeskI18n.t("Вход + выход"),fmt(m.reported_tokens)],
+        [DeskI18n.t("Проверки"),checks],
+        [DeskI18n.t("Попытки"),m.attempts]
+    ])summary.append(put(el("div"),el("span","",label),el("strong","",value)));
+    const stage=put(el("div","orbit-stage token-map benchmark"),summary);
+    if(partial)stage.append(el("p","bench-hint",DeskI18n.t("Полные данные о токенах")+ " · "+m.reported_attempts+"/"+m.attempts+". "+DeskI18n.t("Сумма включает только известные значения.")));
+    stage.append(el("p","bench-hint",DeskI18n.t("Финальные ответы с проверками")+" · "+m.checked_tasks+"/"+m.tasks));
+    if(m.unconfirmed_dispatches)stage.append(el("p","bench-hint",DeskI18n.t("Отправка не подтверждена")+" · "+m.unconfirmed_dispatches));
+    if(m.checks_unknown)stage.append(el("p","bench-hint",DeskI18n.t("Проверки без подтверждения")+" · "+m.checks_unknown));
+    const groups=new Map();
+    for(const j of graph.jobs){
+        if(!groups.has(j.task_id))groups.set(j.task_id,[]);
+        groups.get(j.task_id).push(j);
+    }
+    for(const attempts of groups.values()){
+        const first=attempts[0],section=el("section","adaptive-step"),code=attempts.some(j=>j.kind==="worktree");
+        const values=attempts.map(j=>j.tokens.input_tokens+j.tokens.output_tokens),called=values.filter((_,i)=>attempts[i].model_call!==false);
+        const total=called.length&&called.every(Number.isInteger)?called.reduce((sum,n)=>sum+n,0):null;
+        const level={simple:DeskI18n.t("Простая"),medium:DeskI18n.t("Средняя"),complex:DeskI18n.t("Сложная")};
+        section.append(put(el("div","adaptive-step-title"),el("strong","",displayTaskTitle(first.run_id,first.task_id,first.task_title)),
+            el("span","",code?DeskI18n.t("Рабочая копия"):level[first.adaptive]||""),el("b","",fmt(total))));
+        const path=el("div","adaptive-path");
+        for(const [i,j] of attempts.entries()){
+            const reviewer=j.kind==="worktree"&&j.stage==="reviewer";
+            const parent=attempts.findIndex(item=>item.id===(j.escalated_from||j.review_of));
+            const card=btn("","adaptive-job",()=>openManaged(j));
+            card.dataset.agent="attempt-"+j.id;
+            const score=j.checks?.filter(Boolean).length;
+            const badge=j.checks?el("b",score===j.checks.length?"pass":"partial",score+"/"+j.checks.length):el("span","",DeskI18n.t("Не проверено"));
+            const model=["inherit","default",""].includes(j.model)?DeskI18n.t("Модель не указана"):j.model;
+            const status=j.adopted?DeskI18n.t("Принято"):(managedLabels[j.status]?.[0]||labels[j.status]||DeskI18n.t("Неизвестно"));
+            const role=reviewer?DeskI18n.t("Независимый ревьюер"):(roleNames.get(j.role.replaceAll("-","_"))||j.role);
+            const t=j.tokens;
+            if(parent>=0){
+                const arrow=el("span","adaptive-arrow","→");
+                const reason=reviewer?DeskI18n.t("Независимое ревью кандидата"):DeskI18n.t("Передача после ошибки проверки");
+                arrow.title=reason+" · №"+(parent+1);arrow.setAttribute("role","img");arrow.setAttribute("aria-label",arrow.title);
+                path.append(arrow);
+            }
+            card.append(put(el("div","bench-score"),el("strong","",model),badge),
+                el("span","","№"+(i+1)+" · "+historyProviderName(j.provider)+" · "+role));
+            if(j.model_call===false)card.append(el("span","",j.unknown_dispatch?DeskI18n.t("Отправка не подтверждена"):DeskI18n.t("Вызов модели не начат")));
+            else card.append(put(el("div","adaptive-usage"),el("b","",fmt(values[i])),el("span","",DeskI18n.t("токенов"))),
+                el("span","",DeskI18n.t("Вход")+" "+fmt(t.input_tokens)+" · "+DeskI18n.t("Выход")+" "+fmt(t.output_tokens)),
+                el("span","",j.provider==="claude"?DeskI18n.t("Чтение кэша")+" "+fmt(t.cache_read_input_tokens)+" · "+DeskI18n.t("Создание кэша")+" "+fmt(t.cache_creation_input_tokens):DeskI18n.t("из них в кэше")+" "+fmt(t.cached_input_tokens)));
+            if(j.answer_value!=null)card.append(el("strong","answer-value","tokens = "+fmt(j.answer_value)));
+            card.append(el("span","",status+(j.final?" · "+(code?DeskI18n.t("Последний кандидат"):DeskI18n.t("Итоговый ответ")):"")));
+            if(Number.isFinite(j.elapsed_seconds))card.append(el("span","",durationLabel(j.elapsed_seconds)));
+            if(j.owner_recorded)card.append(el("span","",DeskI18n.t("Результат записан владельцем")));
+            if(j.adoption_status==="applied")card.append(el("span","",DeskI18n.t("Изменения применены")));
+            if(reviewer&&j.execution_status==="reviewed")card.append(el("span","",DeskI18n.t("Черновик ревью, решение за владельцем")));
+            const tests=j.tests||[];
+            for(const check of tests){
+                const checkStatus=["passed","failed"].includes(check.status)&&!check.recorded_verified?DeskI18n.t("Запись без подтверждения"):historyStates[check.status]||managedLabels[check.status]?.[0]||DeskI18n.t("Неизвестно");
+                const flags=[checkStatus,check.recorded_verified?DeskI18n.t("Есть подтвержденная запись"):DeskI18n.t("Не проверено")];
+                if(!check.candidate)flags.push(DeskI18n.t("Другая версия кандидата"));
+                card.append(put(el("span","graph-test-evidence"),el("strong","",check.kind),el("span","",flags.join(" · "))));
+            }
+            if(tests.length||j.freshness==="not_rechecked")card.append(el("span","",DeskI18n.t("Актуальность не перепроверена")));
+            path.append(card);
+        }
+        section.append(path);
+        if(attempts.some(j=>j.escalated_from))section.append(el("p","bench-hint",DeskI18n.t("Передача после ошибки проверки")+" · "+DeskI18n.t("Расход всех попыток включен")));
+        stage.append(section);
+    }
+    return put(root,stage,el("p","mini",DeskI18n.t("Сумма — вход + выход по отчетам провайдера. Кэш Codex входит во вход, счетчики Claude показаны отдельно. Нажми на агента, чтобы открыть ответ.")));
+}
+
 function historyRow(e){const title=historyActions[e.action]||actions[e.action]||eventLabels[e.action]||DeskI18n.t("Событие процесса");const time=new Date(e.at).toLocaleTimeString(DeskI18n.locale,{hour:"2-digit",minute:"2-digit",second:"2-digit"}),meta=[e.project_name,historyProviderName(e.provider),e.role==="Implementation"?DeskI18n.t("Разработчик"):e.role==="main"?DeskI18n.t("Главная сессия"):e.role].filter(Boolean).join(" · ");const status=e.source==="receipt"&&e.status==="passed"&&!e.verified?DeskI18n.t("Запись без подтверждения"):historyStates[e.status||e.state];const source=historySources[e.source]||DeskI18n.t("Запись");const content=put(el("div","history-copy"),el("strong","",title),e.title?el("span","history-task",e.task_id?displayTaskTitle(e.run_id,e.task_id,e.title):e.title):null,el("span","history-meta",meta),el("span","history-meta",[source,e.session_id?DeskI18n.t("Сессия ")+e.session_id.slice(0,8):null,e.agent_id?DeskI18n.t("Агент ")+e.agent_id.slice(0,8):null].filter(Boolean).join(" · ")));
+ if(["provider","local","worktree"].includes(e.job_kind)&&e.run_id)content.append(graphLink(e.run_id));
  const evidence=put(el("div","history-evidence"),status?pill(status,["failed","interrupted_unknown","needs_attention","failed_to_verify","stale","uncertain"].includes(e.status||e.state)?"amber":""):null,e.test_kind?el("span","mini",e.test_kind):null,e.freshness==="not_rechecked"?el("span","mini",DeskI18n.t("Актуальность не перепроверена")):null,e.verified===true&&e.freshness!=="not_rechecked"?el("span","mini",DeskI18n.t("Есть подтвержденная запись")):null);const canOpen=(e.job_id&&["worktree","provider","local"].includes(e.job_kind))||(e.run_id&&data.runs.some(r=>r.id===e.run_id));return put(el("article","history-row"),el("time","history-time",time),content,evidence,canOpen?btn(DeskI18n.t("Открыть"),"small-btn",()=>historyOpen(e)):null);}
-function activity(){const root=put(el("div","page-stack activity-page"),put(el("div","history-header"),headline(DeskI18n.t("История"),DeskI18n.t("Что произошло с задачами и агентами по всем проектам.")),btn(historyLoading?DeskI18n.t("Обновление…"):DeskI18n.t("Обновить"),"secondary",loadHistory)));if(historyError)root.append(el("div","warn-box",DeskI18n.t("Не удалось обновить историю. ")+(historyReading?DeskI18n.t("Показаны данные последней проверки."):DeskI18n.t("Попробуй обновить."))));if(!historyReading)return put(root,el("div","card empty",historyError?DeskI18n.t("История недоступна."):DeskI18n.t("Загружаем историю…")));const r=historyReading,events=r.events;const projects=new Map(data.projects.map(p=>[p.id,p.name]));for(const e of events)if(e.project_id&&!projects.has(e.project_id))projects.set(e.project_id,e.project_name);
+function activity(){if(graphRunId())return runGraph();const root=put(el("div","page-stack activity-page"),put(el("div","history-header"),headline(DeskI18n.t("История"),DeskI18n.t("Что произошло с задачами и агентами по всем проектам.")),btn(historyLoading?DeskI18n.t("Обновление…"):DeskI18n.t("Обновить"),"secondary",loadHistory)));if(historyError)root.append(el("div","warn-box",DeskI18n.t("Не удалось обновить историю. ")+(historyReading?DeskI18n.t("Показаны данные последней проверки."):DeskI18n.t("Попробуй обновить."))));if(!historyReading)return put(root,el("div","card empty",historyError?DeskI18n.t("История недоступна."):DeskI18n.t("Загружаем историю…")));const r=historyReading,events=r.events;const projects=new Map(data.projects.map(p=>[p.id,p.name]));for(const e of events)if(e.project_id&&!projects.has(e.project_id))projects.set(e.project_id,e.project_name);
  const p=choice("history_project",[["all",DeskI18n.t("Все проекты")],...projects],historyProject),provider=choice("history_provider",[["all",DeskI18n.t("Все провайдеры")],["codex","Codex"],["claude","Claude Code"],["local",DeskI18n.t("Локально")],["manual","Agentenda"]],historyProvider),source=choice("history_source",[["all",DeskI18n.t("Все события")],["workflow",DeskI18n.t("Процессы Agentenda")],["receipt",DeskI18n.t("Записи проверок")],["hook",DeskI18n.t("Сигналы провайдеров")],["observed",DeskI18n.t("Наблюдения сессий")]],historySource);p.setAttribute("aria-label",DeskI18n.t("Проект"));provider.setAttribute("aria-label",DeskI18n.t("Провайдер"));source.setAttribute("aria-label",DeskI18n.t("Тип записи"));p.onchange=()=>{historyProject=p.value;render();};provider.onchange=()=>{historyProvider=provider.value;render();};source.onchange=()=>{historySource=source.value;render();};root.append(put(el("div","history-filters card"),field(DeskI18n.t("Проект"),p),field(DeskI18n.t("Провайдер"),provider),field(DeskI18n.t("Тип записи"),source),btn(DeskI18n.t("Сбросить"),"small-btn",()=>{historyProject=historyProvider=historySource="all";render();})));
  const selected=events.filter(e=>(historyProject==="all"||e.project_id===historyProject)&&(historyProvider==="all"||e.provider===historyProvider)&&(historySource==="all"||e.source===historySource));root.append(put(el("div","history-summary"),el("strong","",selected.length+DeskI18n.t(" из ")+events.length+DeskI18n.t(" записей")),Object.assign(el("span","mini",r.truncated?DeskI18n.t("Ограниченная выборка · последние ")+r.limit:DeskI18n.t("Обновлено: ")+timeLabel(r.checked_at)),{id:"history-checked"})));if(r.missing_sources.length)root.append(el("p","sub",DeskI18n.t("Не все внешние источники доступны: ")+r.missing_sources.map(historyProviderName).join(", ")+"."));if(!selected.length)root.append(put(el("div","card empty"),el("h2","",DeskI18n.t("Пока нет записей по этим фильтрам")),el("p","sub",DeskI18n.t("Создай задачу или дождись событий подключенного провайдера."))));
  let day=null,group=null;for(const e of selected){const next=new Date(e.at).toLocaleDateString(DeskI18n.locale,{weekday:"long",day:"numeric",month:"long",year:"numeric"});if(next!==day){day=next;group=put(el("section","history-day card"),el("h2","",day));root.append(group);}group.append(historyRow(e));}root.append(put(fold(DeskI18n.t("О достоверности истории"),"history-explanation"),el("p","sub",DeskI18n.t("Журнал Agentenda хранит действия процесса. Записи в рабочих копиях показывают время сохранения результата, а наблюдения внешних сессий — только последний доступный сигнал. Новые сигналы сохраняются после включения сбора; до 5 000 событий, без промптов и ответов. История не доказывает успешное завершение агента."))));return root;}
-async function loadHistory(){if(page!=="activity"||historyLoading||$("#modal").open||document.activeElement?.matches("#content select"))return;historyLoading=true;let changed=false;try{const next=await api("/api/history",{}),sig=JSON.stringify({...next,checked_at:null});changed=sig!==historySignature||!!historyError;historyReading=next;historySignature=sig;historyError="";}catch(e){changed=e.message!==historyError;historyError=e.message;}finally{historyLoading=false;if(page==="activity"&&changed){if(document.activeElement?.matches("#content select"))historySignature="";else render();}else if(page==="activity"&&historyReading&&!historyReading.truncated){const t=$("#history-checked");if(t)t.textContent=DeskI18n.t("Обновлено: ")+timeLabel(historyReading.checked_at);}}}
+async function loadHistory(){if(graphRunId())return loadRunGraph();if(page!=="activity"||historyLoading||$("#modal").open||document.activeElement?.matches("#content select"))return;historyLoading=true;let changed=false;try{const next=await api("/api/history",{}),sig=JSON.stringify({...next,checked_at:null});changed=sig!==historySignature||!!historyError;historyReading=next;historySignature=sig;historyError="";}catch(e){changed=e.message!==historyError;historyError=e.message;}finally{historyLoading=false;if(page==="activity"&&changed){if(document.activeElement?.matches("#content select"))historySignature="";else render();}else if(page==="activity"&&historyReading&&!historyReading.truncated){const t=$("#history-checked");if(t)t.textContent=DeskI18n.t("Обновлено: ")+timeLabel(historyReading.checked_at);}}}
 
 let lifecycleReading=null,lifecycleLoading=false,lifecycleSignature="";
 let managedReading=null,managedLoading=false,managedError="",managedSignature="";
@@ -584,6 +704,13 @@ function managedJobRow(j){
     const facts=[];if(j.stage==="implementation"){if(Number.isInteger(progress.commands_completed))facts.push(DeskI18n.t("Команд завершено: ")+progress.commands_completed);if(Number.isInteger(progress.file_events))facts.push(DeskI18n.t("Событий изменений: ")+progress.file_events);}
     if(j.review?.some(x=>x.status==="reviewed"))facts.push(DeskI18n.t("Есть отчет ревью"));if(j.tests?.some(x=>x.status==="passed"&&x.recorded_verified))facts.push(DeskI18n.t("Есть успешная запись теста"));
     if(j.review?.some(x=>x.freshness==="not_rechecked")||j.tests?.some(x=>x.freshness==="not_rechecked"))facts.push(DeskI18n.t("Актуальность проверок — при открытии"));
+    if(j.route){
+        const r=j.route,t=r.tokens;
+        const phases={editing:DeskI18n.t("Первая правка"),repairing:DeskI18n.t("Доработка"),preparing_repair:DeskI18n.t("Подготовка доработки"),checking:DeskI18n.t("Проверка")};
+        if(r.status==="running")facts.push(phases[r.stage],durationLabel(r.seconds_left)+" "+DeskI18n.t("до лимита"));
+        facts.push(DeskI18n.t("Резерв вызовов")+" "+r.reserved+"/"+r.limit);
+        if(t.input_tokens!=null||t.output_tokens!=null)facts.push(DeskI18n.t("Учтённые токены")+" ↑"+(t.input_tokens??"—")+" ↓"+(t.output_tokens??"—"));
+    }
     if(facts.length)state.append(el("span","mini",facts.join(" · ")));
     const action=el("div","managed-job-action");if(j.kind!=="worktree"||j.project_id){const b=btn(managedAttention.has(j.status)?DeskI18n.t("Проверить"):j.status==="prepared"?DeskI18n.t("Открыть запуск"):DeskI18n.t("Открыть"),"small-btn",()=>openManaged(j).catch(e=>toast(e.message,true)));b.dataset.agent="managed-"+j.id;action.append(b);}
     const root=put(el("article","managed-job-row"),meta,state,action);if(j.pending_action)root.append(el("p","managed-next",managedActions[j.pending_action]||DeskI18n.t("Открой задачу для проверки")));return root;
@@ -600,7 +727,7 @@ function managedLivePanel(){
     const terminal=selected.filter(j=>!managedActive.has(j.status)&&!managedAttention.has(j.status)&&j.status!=="prepared");if(terminal.length){const group=put(el("div","managed-live-group"),el("h3","small-label",DeskI18n.t("Последние завершенные")));for(const j of terminal.slice(0,20))group.append(managedJobRow(j));root.append(group);}
     if(r.truncated)root.append(el("p","mini",DeskI18n.t("Показана ограниченная сводка; остальные результаты доступны в истории.")));return root;
 }
-function paintManaged(){const panel=$("#managed-live-panel");if(panel&&page==="live")replaceView(panel,managedLivePanel());}
+function paintManaged(){if(location.hash==="#graph"&&page==="live"){render();return;}const panel=$("#managed-live-panel");if(panel&&page==="live")replaceView(panel,managedLivePanel());}
 async function loadManagedLive(){if(managedLoading||page!=="live"||$("#modal").open)return;managedLoading=true;try{const next=await api("/api/managed-live",{}),sig=JSON.stringify({...next,observed_at:null}),changed=sig!==managedSignature||!!managedError;managedReading=next;managedSignature=sig;managedError="";updateLiveBadge();if(changed)paintManaged();}catch(e){managedError=e.message;updateLiveBadge();paintManaged();}finally{managedLoading=false;}}
 const symbolPaths={
     projects:["M4 7.5c0-1.1.9-2 2-2h4l2 2h6c1.1 0 2 .9 2 2v7c0 1.1-.9 2-2 2H6c-1.1 0-2-.9-2-2z"],
@@ -629,12 +756,13 @@ function fold(title,key,defaultOpen=false){
     d.append(el("summary","",title));return d;
 }
 const roleNames=new Map(Object.entries({
+    canvas_design:DeskI18n.t("Дизайнер интерфейса"),canvas_product:DeskI18n.t("Продакт-менеджер"),canvas_interaction:DeskI18n.t("UX/UI-дизайнер"),
     design_review:DeskI18n.t("Дизайнер интерфейса"),product_review:DeskI18n.t("Продакт-менеджер"),
     graph_ui:DeskI18n.t("Дизайнер графа"),visual_ui:DeskI18n.t("UX/UI-дизайнер"),product_time:DeskI18n.t("Продакт-менеджер"),
     ux_ui:DeskI18n.t("UX/UI-дизайнер"),product_designer:DeskI18n.t("Продуктовый дизайнер"),designer:DeskI18n.t("Дизайнер"),
     pm:DeskI18n.t("Продакт-менеджер"),product_manager:DeskI18n.t("Продакт-менеджер"),illustrator:DeskI18n.t("Иллюстратор"),
     navigation:DeskI18n.t("Навигация"),interaction:DeskI18n.t("Взаимодействие"),reviewer:DeskI18n.t("Ревьюер"),tester:DeskI18n.t("Тестировщик"),
-    engineer:DeskI18n.t("Инженер"),architect:DeskI18n.t("Архитектор")
+    copywriter:DeskI18n.t("Редактор"),engineer:DeskI18n.t("Инженер"),architect:DeskI18n.t("Архитектор")
 }));
 function agentIdentity(a){
     const raw=a.role&&a.role!=="unknown"?a.role:"";
@@ -742,15 +870,12 @@ function teamTree(s){
         detailPreferences.set(key,mode);
         tree.classList.toggle("as-rows",mode==="list");
         for(const b of controls.children)b.setAttribute("aria-pressed",String(b.dataset.mode===mode));
-        for(const card of tree.querySelectorAll(".crew-card"))card.hidden=mode==="graph";
-        const previous=tree.querySelector(".crew-map");
-        if(mode==="graph"&&!previous)tree.append(put(el("div","crew-map"),teamGraph(s)));
-        else if(previous)previous.hidden=mode!=="graph";
     }
     for(const [mode,label] of [["cards",DeskI18n.t("Карточки")],["list",DeskI18n.t("Список")],["graph",DeskI18n.t("Граф")]]){
-        const b=btn(label,"",()=>choose(mode));
+        const b=btn(label,"",()=>mode==="graph"?openOrbit(s):choose(mode));
         b.dataset.mode=mode;b.dataset.agent=key+mode;controls.append(b);
     }
+    tree.dataset.session=s.session_id;
     lead.append(controls);
     tree.append(lead,teamTimeline(s));
     for(const a of s.agents){const key=a.parent_id||null;const list=byParent.get(key)||[];list.push(a);byParent.set(key,list);}
@@ -763,7 +888,7 @@ function teamTree(s){
     for(const a of byParent.get(null)||[])draw(a,1);
     for(const a of s.agents)if(!seen.has(a.id))draw(a,1);
     if(revealTeam){
-        detailPreferences.set(key,location.hash==="#graph"?"graph":"cards");
+        detailPreferences.set(key,"cards");
         tree.querySelector(".crew-timeline").open=location.hash==="#timeline";
     }
     choose(detailPreferences.get(key)||"cards");
@@ -902,6 +1027,7 @@ function live(){
     head.querySelector(".live-connection .live-muted").id="live-checked";root.append(head);
     if(liveError)root.append(el("div","warn-box",DeskI18n.t("Не удалось обновить статусы: ")+liveError));
     if(!r)return put(root,managedLivePanel(),el("div","empty",DeskI18n.t("Загружаем данные о внешних сессиях…")));
+    if(location.hash==="#graph")return orbitWorkspace(r);
     if(!r.claude_enabled&&!r.codex_enabled&&!liveError){
         head.querySelector(".dashboard-heading-actions button")?.remove();
         head.querySelector(".sub").remove();
@@ -1029,7 +1155,12 @@ function replaceView(previous,next){
 function render(){if(!data)return;const content=$("#content");const views={overview,agents,projects,workflows,activity,live,settings};replaceView(content.firstElementChild,views[page]());}
 let revealTeam=false;
 function requestedPage(){
-    revealTeam=["#team","#graph","#timeline"].includes(location.hash);
+    if(graphRunId()){revealTeam=false;runGraphError="";runGraphData=null;return "activity";}
+    if(location.hash==="#graph"){
+        revealTeam=false;orbitSession=history.state?.session||"";
+        return "live";
+    }
+    revealTeam=["#team","#timeline"].includes(location.hash);
     if(revealTeam){liveScope="all";liveProvider=liveProject="all";return "live";}
     const [target,query]=location.hash.slice(1).split("?");
     if(target==="overview"&&query){const run=new URLSearchParams(query).get("run");if(data.runs.some(r=>r.id===run))activeRun=run;}
@@ -1114,58 +1245,467 @@ document.addEventListener("keydown",event=>{
     }
 });
 
-// Edges only represent links supplied by the monitor for this session.
-function teamGraph(s){
-    const graph=el("section","team-map");
-    graph.setAttribute("aria-label",DeskI18n.t("Связи агентов · ")+s.provider);
-    const agents=new Map(s.agents.map(a=>[a.id,a])), children=new Map();
-    const roots=[], loose=[], drawn=new Set();
-    for(const a of agents.values()){
-        if(a.relationship==="unlinked")loose.push(a);
-        else if(!a.parent_id)roots.push(a);
-        else if(agents.has(a.parent_id)){
-            if(!children.has(a.parent_id))children.set(a.parent_id,[]);
-            children.get(a.parent_id).push(a);
-        }else loose.push(a);
+let orbitSession="";
+const cameras=new Map();
+function openOrbit(s){
+    orbitSession=s.session_id;
+    history.pushState({session:orbitSession},"","#graph");
+    go(requestedPage(),{fromHistory:true});
+}
+function mainAgent(s){
+    const panel=el("dialog","agent-drawer");
+    const dismiss=btn("×","drawer-close",()=>panel.close());
+    dismiss.setAttribute("aria-label",DeskI18n.t("Закрыть"));
+    panel.setAttribute("aria-label",DeskI18n.t("Главный агент"));
+    const info=el("dl","drawer-info");
+    for(const [label,value] of [[DeskI18n.t("Модель"),s.model!=="unknown"&&s.model],[DeskI18n.t("Субагенты"),String(s.agents.length)],[DeskI18n.t("Начало сессии"),timeLabel(s.started_at)],[DeskI18n.t("Сигнал"),timeLabel(s.evidence_at||s.updated_at)]])
+        if(value)info.append(el("dt","",label),el("dd","",value));
+    panel.append(put(el("div","drawer-bar"),el("span","",DeskI18n.t("Главный агент")),dismiss),
+        put(el("div","drawer-body"),agentSeal(s.session_id),el("h2","",s.provider),el("p","drawer-task",s.title),info,
+            el("p","mini",DeskI18n.t("Статус при открытии · ")+(liveError?DeskI18n.t("Нет свежих данных"):liveStatuses[s.provider_status]||DeskI18n.t("Нет данных")))),
+        btn(DeskI18n.t("Открыть команду"),"secondary",()=>{panel.close();leaveOrbit(s,"cards");}));
+    panel.onclose=()=>panel.remove();
+    panel.onclick=e=>{if(e.target===panel&&e.clientX<panel.getBoundingClientRect().left)panel.close();};
+    document.body.append(panel);panel.showModal();
+}
+function leaveOrbit(s,mode){
+    detailPreferences.set("layout:"+s.session_id,mode);
+    detailPreferences.set(s.session_id+":agents",true);
+    liveScope="all";liveProvider=liveProject="all";
+    history.pushState({},"","#live");
+    go("live",{fromHistory:true});
+    const target=Array.from(document.querySelectorAll(".crew-grid")).find(t=>t.dataset.session===s.session_id);
+    target?.scrollIntoView({block:"start"});
+}
+function adaptiveChart(jobs){
+    const fmt=n=>Number.isInteger(n)?n.toLocaleString("ru-RU"):"—";
+    const tokens=j=>j.tokens.input_tokens+j.tokens.output_tokens;
+    const sum=items=>items.reduce((n,j)=>n+tokens(j),0);
+    const chart=el("div","adaptive-chart");
+    const parents=new Set(jobs.map(j=>j.escalated_from).filter(Boolean));
+    const finals=jobs.filter(j=>!parents.has(j.id)&&j.checks);
+    const score=items=>items.reduce((n,j)=>n+j.checks.filter(Boolean).length,0);
+    const summary=el("div","adaptive-summary");
+    for(const [text,value] of [[DeskI18n.t("Токены"),fmt(sum(jobs))],[DeskI18n.t("Проверки"),score(finals)+" / "+finals.reduce((n,j)=>n+j.checks.length,0)],[DeskI18n.t("Вызовы"),jobs.length+" / "+jobs[0].call_budget]]){
+        summary.append(put(el("div"),el("span","",text),el("strong","",value)));
     }
-    function branch(a,parent){
-        if(drawn.has(a.id))return null;
-        drawn.add(a.id);
-        const {name,role}=agentIdentity(a);
-        const kind=a.status==="finished"?"done":a.status==="recorded"?"recorded":["failed","stale"].includes(a.status)?"attention":"unknown";
-        const state=liveError?DeskI18n.t("Снимок"):agentState(a);
-        const node=btn("","map-node "+(liveError?"idle":kind),()=>showAgent(a,s));
-        node.dataset.agent="map:"+a.id;
-        const task=a.task_label||a.task||(a.activity?DeskI18n.t("Последнее действие · ")+a.activity:"");
-        const identity=put(el("span","map-identity"),el("strong","",name),el("span","",role||"ID "+shortId(a.id)));
-        put(node,agentSeal(a.id),identity,statusDot(state,liveError?"idle":kind),task?el("span","map-task",task):null);
-        const relation=parent?DeskI18n.t("Родитель · ")+parent:DeskI18n.t("Родитель неизвестен");
-        node.setAttribute("aria-label",[name,role,state,task,relation,DeskI18n.t("Открыть подробности")].filter(Boolean).join(". "));
-        if(task)node.title=task;
-        const li=put(el("li","map-branch"),node);
-        const descendants=children.get(a.id);
-        if(descendants){
-            const list=el("ul","map-children");
-            for(const child of descendants)put(list,branch(child,name));
-            if(list.childElementCount)li.append(list);
+    chart.append(summary);
+    const levels=[["simple",DeskI18n.t("Простая")],["medium",DeskI18n.t("Средняя")],["complex",DeskI18n.t("Сложная")]];
+    for(const [level,title] of levels){
+        const group=jobs.filter(j=>j.adaptive===level).sort((a,b)=>Number(!!a.escalated_from)-Number(!!b.escalated_from));
+        if(!group.length)continue;
+        const section=el("section","adaptive-step");
+        section.append(put(el("div","adaptive-step-title"),el("strong","",group[0].task_title),el("span","",title),el("b","",fmt(sum(group)))));
+        const path=el("div","adaptive-path");
+        for(const j of group){
+            if(j.escalated_from&&group.some(p=>p.id===j.escalated_from)){
+                const arrow=el("span","adaptive-arrow","→");
+                arrow.title=DeskI18n.t("Передача после ошибки проверки");path.append(arrow);
+            }
+            const card=btn("","adaptive-job",()=>openManaged(j));
+            const passed=j.checks?.filter(Boolean).length;
+            const label=j.model==="gpt-6-luna"?"GPT-6 Luna":j.model==="gpt-6.3-astra"?"GPT-6.3 Astra":j.model;
+            card.dataset.agent="adaptive-"+j.id;
+            const grade=el("b",passed===j.checks?.length?"pass":"partial",j.checks?passed+"/"+j.checks.length:managedLabels[j.status]?.[0]||j.status);
+            card.append(put(el("div","bench-score"),el("strong","",label),grade),
+                put(el("div","adaptive-usage"),el("b","",fmt(tokens(j))),el("span","",DeskI18n.t("токенов"))),
+                el("span","",DeskI18n.t("Вход")+" "+fmt(j.tokens.input_tokens)+" · "+DeskI18n.t("Выход")+" "+fmt(j.tokens.output_tokens)));
+            if(j.answer_value!=null)card.append(el("strong","answer-value","tokens = "+fmt(j.answer_value)));
+            card.title=DeskI18n.t("из них в кэше")+" "+fmt(j.tokens.cached_input_tokens);
+            path.append(card);
         }
-        return li;
+        section.append(path);
+        if(group.some(j=>j.escalated_from))section.append(el("p","bench-hint",DeskI18n.t("Передача после ошибки проверки")+" · "+DeskI18n.t("Расход обеих попыток включён")));
+        chart.append(section);
     }
-    const root=put(el("div","map-root"),symbol("agents"),el("strong","",s.provider),el("span","",DeskI18n.t("Главная сессия")));
-    graph.append(root);
-    if(roots.length){
-        const list=el("ul","map-trunk");
-        for(const a of roots)put(list,branch(a,s.provider));
-        graph.append(list);
-    }
-    const detached=el("ul","map-loose");
-    for(const a of loose)put(detached,branch(a,null));
-    // Keep malformed cycles visible, without drawing a false edge to the root.
-    for(const a of agents.values())if(!drawn.has(a.id))put(detached,branch(a,null));
-    if(detached.childElementCount)graph.append(el("p","map-caption",DeskI18n.t("Связь с родителем не подтверждена")),detached);
-    return graph;
+    return chart;
 }
 
+function benchmarkChart(jobs){
+    const fmt=n=>Number.isInteger(n)?n.toLocaleString("ru-RU"):"—";
+    const total=j=>j.tokens.input_tokens+j.tokens.output_tokens;
+    const cases=[
+        ["buttons",DeskI18n.t("Простая"),DeskI18n.t("Три строки и точность каждого перевода")],
+        ["events",DeskI18n.t("Средняя"),DeskI18n.t("Формат JSON, 2 успеха, 160 токенов, 2 ошибки")],
+        ["assignment",DeskI18n.t("Сложная"),DeskI18n.t("Назначения, ограничения, расчёт стоимости, оптимум 19 и формат")]
+    ];
+    const models=[["gpt-6-luna","GPT-6 Luna"],["gpt-6.3-astra","GPT-6.3 Astra"]];
+    const chart=el("section","bench-chart");
+    const scale=Math.max(1,...jobs.map(total).filter(Number.isInteger));
+    const summaries=el("div","bench-pair");
+    for(const [model,label] of models){
+        const group=jobs.filter(j=>j.model===model);
+        const done=group.filter(j=>j.checks);
+        const score=done.reduce((sum,j)=>sum+j.checks.filter(Boolean).length,0);
+        const value=group.length===3?group.reduce((sum,j)=>sum+total(j),0):null;
+        summaries.append(put(el("div","bench-summary"),el("b","",label),el("strong","",fmt(value)),
+            el("span","",DeskI18n.t("токенов")+" · "+score+"/"+(done.length*4||"—")+" "+DeskI18n.t("проверок"))));
+    }
+    chart.append(summaries);
+    for(const [key,difficulty,hint] of cases){
+        const pair=jobs.filter(j=>j.benchmark===key);
+        if(!pair.length)continue;
+        chart.append(put(el("div","bench-title"),el("strong","",pair[0].task_title),el("span","",difficulty)));
+        const row=el("div","bench-pair");
+        for(const [model,label] of models){
+            const j=pair.find(x=>x.model===model);
+            if(!j){row.append(el("span","","—"));continue;}
+            const t=j.tokens,score=j.checks?.filter(Boolean).length;
+            const card=btn("","bench-result",()=>openManaged(j));
+            const meter=el("div","bench-meter"),bar=el("div");
+            bar.style.width=(Number.isInteger(total(j))?total(j)/scale*100:0)+"%";meter.append(bar);
+            const grade=el("b",score===4?"pass":"partial",j.checks?score+"/4":managedLabels[j.status]?.[0]||j.status);
+            card.append(put(el("div","bench-score"),el("span","",label),grade),el("strong","",fmt(total(j))),meter,
+                el("span","",DeskI18n.t("Вход")+" "+fmt(t.input_tokens)+" · "+DeskI18n.t("Выход")+" "+fmt(t.output_tokens)),
+                el("span","",DeskI18n.t("из них в кэше")+" "+fmt(t.cached_input_tokens)));
+            if(j.checks&&score<4){
+                const labels={
+                    buttons:[DeskI18n.t("Формат"),"Retry","Cancel","Open report"],
+                    events:["JSON","ok","tokens","failed"],
+                    assignment:[DeskI18n.t("Назначения"),DeskI18n.t("Ограничения"),DeskI18n.t("Стоимость"),DeskI18n.t("Оптимум и формат")]
+                };
+                card.append(el("small","bench-miss",DeskI18n.t("Не пройдено · ")+labels[key].filter((_,i)=>!j.checks[i]).join(", ")));
+            }
+            card.dataset.agent="benchmark-"+j.id;
+            row.append(card);
+        }
+        chart.append(row,el("p","bench-hint",hint));
+    }
+    return chart;
+}
+
+function providerGraph(s,caption){
+    const jobs=s.jobs, root=el("section","orbit-space");
+    const fmt=n=>Number.isInteger(n)?n.toLocaleString("ru-RU"):"—";
+    const total=t=>Number.isInteger(t.input_tokens)&&Number.isInteger(t.output_tokens)?t.input_tokens+t.output_tokens:null;
+    const amounts=jobs.map(j=>total(j.tokens));
+    const sum=amounts.every(Number.isInteger)?amounts.reduce((x,y)=>x+y,0):null;
+    const head=put(el("div","orbit-heading"),put(el("div"),el("h1","",DeskI18n.t("Команда Codex")),caption));
+    const stage=el("div","orbit-stage token-map");
+    const hub=put(el("div","token-hub"),el("span","","Agentenda"),el("strong","",fmt(sum)),el("span","",DeskI18n.t("токенов всего")));
+    const branches=el("div","token-branches");
+    for(const j of jobs){
+        const t=j.tokens;
+        const card=btn("","token-agent",()=>openManaged(j));
+        const label=roleNames.get(j.role.replaceAll("-","_"))||j.role;
+        const status=managedLabels[j.status]?.[0]||j.status;
+        const model=["inherit","default",""].includes(j.model)?DeskI18n.t("Модель не указана"):j.model.replace(/^gpt-/i,"GPT-").replace(/-(astra|luna)$/i,(_,m)=>" "+m[0].toUpperCase()+m.slice(1));
+        const line=(name,value)=>put(el("div","token-line"),el("span","",name),el("b","",fmt(value)));
+        card.dataset.agent="provider-"+j.id;
+        card.append(put(el("div","token-person"),agentSeal(j.id),el("strong","",label),el("span","","↗")),
+            el("span","token-title",j.task_title),el("span","token-model",model),
+            put(el("div","token-sum"),el("strong","",fmt(total(t))),el("span","",DeskI18n.t("токенов"))),
+            line(DeskI18n.t("Вход"),t.input_tokens),line(DeskI18n.t("из них в кэше"),t.cached_input_tokens),
+            line(DeskI18n.t("Выход"),t.output_tokens),el("span","token-state",status));
+        branches.append(card);
+    }
+    caption.prepend(btn("← "+DeskI18n.t("К мониторингу"),"orbit-back",()=>go("live")));
+    if(managedError)root.append(el("p","warn-box",DeskI18n.t("Снимок устарел")));
+    caption.append(graphLink(jobs[0].run_id));
+    if(jobs.every(j=>j.adaptive)){
+        head.querySelector("h1").textContent=DeskI18n.t("Адаптивный маршрут");
+        stage.classList.add("benchmark");
+        stage.append(adaptiveChart(jobs));
+    }else if(jobs.every(j=>j.benchmark)){
+        head.querySelector("h1").textContent=DeskI18n.t("Расход и качество");
+        stage.classList.add("benchmark");
+        stage.append(benchmarkChart(jobs));
+    }else stage.append(hub,branches);
+    return put(root,head,stage,el("p","mini",DeskI18n.t("Модели из команд запуска. Кэш входит во входные токены. Нажми на агента, чтобы открыть ответ.")));
+}
+
+function orbitWorkspace(r){
+    const sessions=r.projects.flatMap(p=>p.sessions.map(s=>({p,s}))).filter(({s})=>s.agents.length);
+    const runs=new Map();
+    for(const j of managedReading?.jobs||[]){
+        if(j.kind!=="provider"||j.provider!=="codex")continue;
+        if(!runs.has(j.run_id))runs.set(j.run_id,{p:{name:j.project_name},s:{session_id:"jobs-"+j.run_id,title:data.runs.find(x=>x.id===j.run_id)?.title||j.task_title,jobs:[]}});
+        runs.get(j.run_id).s.jobs.push(j);
+    }
+    sessions.unshift(...runs.values());
+    if(!sessions.length)return put(el("div","live-empty"),el("h2","",DeskI18n.t("Пока нет команд")),el("p","sub",liveError||DeskI18n.t("Карта появится, когда источник передаст связи субагентов.")),btn(DeskI18n.t("К мониторингу"),"secondary",()=>go("live")));
+    const {p,s}=sessions.find(item=>item.s.session_id===orbitSession)||sessions[0];
+    if(managedReading)orbitSession=s.session_id;
+    const root=el("section","orbit-space");
+    const caption=el("div","orbit-caption");
+    if(sessions.length>1){
+        const select=choice("orbit_session",sessions.map(({p,s})=>[s.session_id,p.name+" · "+s.title]),s.session_id);
+        select.setAttribute("aria-label",DeskI18n.t("Сессия на карте"));
+        select.onchange=()=>{orbitSession=select.value;history.replaceState({session:orbitSession},"","#graph");render();};
+        caption.append(select);
+    }else caption.append(el("span","",p.name+"  /  "+s.title));
+    if(s.jobs)return providerGraph(s,caption);
+    const clock=el("span","",DeskI18n.t("Обновлено в ")+currentTime(r.checked_at));clock.id="live-checked";
+    caption.append(clock);
+    const modes=el("div","crew-modes");
+    for(const [mode,label] of [["cards",DeskI18n.t("Карточки")],["list",DeskI18n.t("Список")],["graph",DeskI18n.t("Граф")]]){
+        const b=btn(label,"",()=>{if(mode!=="graph")leaveOrbit(s,mode);});
+        b.setAttribute("aria-pressed",String(mode==="graph"));modes.append(b);
+    }
+    const head=put(el("div","orbit-heading"),put(el("div"),el("h1","",DeskI18n.t("Команда ")+s.provider),caption),modes);
+    const stage=el("div","orbit-stage");
+    const svg=inkShape(stage,"svg",{class:"orbit-svg",role:"group",preserveAspectRatio:"xMidYMid meet"});
+    const stats=el("div","orbit-stats");
+    const groups=[
+        ["attention",DeskI18n.t("Внимание"),["failed","stale"]],
+        ["active",DeskI18n.t("В работе"),["recorded"]],
+        ["done",DeskI18n.t("Готово"),["finished"]],
+        ["idle",DeskI18n.t("Прочие"),["stopped","not_finished"]]
+    ];
+    const preview=btn("","orbit-preview",()=>previewAgent?showAgent(previewAgent,s):mainAgent(s));
+    let previewAgent;
+    function inspect(a){
+        previewAgent=a;
+        const name=a?agentIdentity(a).name:s.provider;
+        const status=liveError?DeskI18n.t("Снимок устарел"):a?agentState(a):DeskI18n.t("Главный агент");
+        const task=a?(a.task_label||a.task||a.activity||agentIdentity(a).role):s.title;
+        preview.replaceChildren(el("strong","",name),el("span","orbit-result",status),el("span","orbit-task",task),el("span","","↗"));
+        preview.title=[name,status,task].filter(Boolean).join(" · ");
+        for(const [id,{node}] of buttons)node.classList.toggle("inspected",id===(a?.id||s.session_id));
+    }
+    for(const [key,label,states] of groups){
+        const members=s.agents.filter(a=>states.includes(a.status));
+        if(!members.length)continue;
+        let next=0;
+        const chip=btn("", "orbit-chip",()=>{
+            const a=members[next++%members.length];
+            inspect(a);
+            const point=points.get(a.id);
+            if(camera&&point)camera.reset();
+        });
+        chip.dataset.state=key;
+        chip.title=DeskI18n.t("Показать следующего агента");
+        chip.append(el("b","",String(members.length)),el("span","",label));
+        stats.append(chip);
+    }
+    if(liveError)stats.replaceChildren(DeskI18n.t("Снимок устарел"));
+    const controls=el("div","orbit-tools");
+    const percent=el("output");
+    let camera;
+    for(const [title,mark,action] of [[DeskI18n.t("Уменьшить"),"−",()=>camera.zoomBy(.8)],[DeskI18n.t("Вся команда"),"",()=>camera.reset()],[DeskI18n.t("Увеличить"),"+",()=>camera.zoomBy(1.25)]]){
+        const control=btn(mark,"",action);
+        control.title=title;control.dataset.agent="camera:"+title;control.setAttribute("aria-label",title);
+        if(!mark)control.append(percent);
+        controls.append(control);
+    }
+    const help=el("span","orbit-help",DeskI18n.t("Перетаскивай карту · Нажми на агента, чтобы открыть задачу"));
+    const bar=put(el("div","orbit-bar"),stats,help,controls);
+    const back=btn("← "+ DeskI18n.t("К мониторингу"),"orbit-back",()=>go("live"));
+    caption.prepend(back);
+    const timeline=teamTimeline(s);
+    root.append(head,bar,stage,timeline);
+    stage.prepend(preview);
+    const ordered=[...s.agents].sort((a,b)=>a.id.localeCompare(b.id));
+    const points=new Map(),buttons=new Map();
+    const lines=inkShape(svg,"g",{class:"orbit-wires","aria-hidden":"true"});
+    for(const a of [null,...ordered]){
+        const compact=window.innerWidth<820 && ordered.length>=10;
+        const id=a?.id||s.session_id, w=compact?(a?82:140):(a?144:174),h=compact?(a?68:110):(a?92:118);
+        svg.classList.toggle("compact",compact);
+        const frame=inkShape(svg,"foreignObject",{width:w,height:h});
+        const node=radialNode(a,s);
+        node.dataset.agent="map:"+id;
+        node.setAttribute("aria-haspopup","dialog");
+        node.onclick=()=>a?showAgent(a,s):mainAgent(s);
+        node.addEventListener("focus",()=>inspect(a));
+        node.addEventListener("pointerenter",e=>{if(e.pointerType==="mouse"&&!e.buttons)inspect(a);});
+        frame.append(node);
+        buttons.set(id,{frame,node,w,h});
+    }
+    function layout(portrait){
+        const n=ordered.length;
+        // Space neighbouring rectangles on an ellipse, then enlarge until every pair clears.
+        const compact=portrait && n>=10;
+        const side=Math.ceil((n-8)/2);
+        const rx=compact?135:portrait?210:523,ry=compact?Math.max(160,(side+1)*38):portrait?340:286;
+        const coords=ordered.map((a,i)=>{
+            if(compact){
+                // Keep names readable around a clear central area in narrow windows.
+                if(i<4)return {id:a.id,x:-rx+90*i,y:-ry};
+                if(i<4+side)return {id:a.id,x:rx,y:ry*(2*(i-3)/(side+1)-1)};
+                if(i<8+side)return {id:a.id,x:rx-90*(i-4-side),y:ry};
+                return {id:a.id,x:-rx,y:ry*(1-2*(i-7-side)/(n-7-side))};
+            }
+            const angle=i*2*Math.PI/n;
+            return {id:a.id,x:rx*Math.sin(angle),y:-ry*Math.cos(angle)};
+        });
+        let scale=n<=5?.64:n<=9?.8:1;
+        for(let i=0;i<n;i++){
+            const a=coords[i],b=coords[(i+1)%n];
+            if(!compact&&n>1)scale=Math.max(scale,Math.min(154/Math.abs(a.x-b.x),102/Math.abs(a.y-b.y)));
+        }
+        const cx=n===1?260:rx*scale+(compact?46:86),cy=ry*scale+(compact?39:62);
+        points.clear();points.set(s.session_id,{x:cx,y:cy});
+        for(const c of coords)points.set(c.id,{x:cx+c.x*scale,y:cy+c.y*scale});
+        for(const [id,{frame,w,h}] of buttons){
+            const {x,y}=points.get(id);
+            frame.setAttribute("x",x-w/2);frame.setAttribute("y",y-h/2);
+        }
+        lines.replaceChildren();
+        for(const a of ordered){
+            if(a.relationship==="unlinked")continue;
+            const start=points.get(a.parent_id||s.session_id),end=points.get(a.id);
+            if(!start)continue;
+            const mid=(start.y+end.y)/2;
+            const path=inkShape(lines,"path",{d:"M"+start.x+" "+start.y+" C"+start.x+" "+mid+" "+end.x+" "+mid+" "+end.x+" "+end.y,
+                class:!liveError&&a.status==="recorded"?"flow":"","vector-effect":"non-scaling-stroke"});
+            if(["failed","stale"].includes(a.status))path.classList.add("problem");
+            const highlight=on=>path.classList.toggle("lit",on);
+            const {node}=buttons.get(a.id);
+            node.onpointerenter=node.onfocus=()=>highlight(true);
+            node.onpointerleave=node.onblur=()=>highlight(false);
+        }
+        const key=s.session_id+":"+portrait+":"+n;
+        if(!cameras.has(key))cameras.set(key,{zoom:1,x:0,y:0});
+        const state=cameras.get(key);
+        camera=bindOrbit(svg,cx*2,cy*2,state,()=>{percent.textContent=Math.round(state.zoom*100)+"%";});
+    }
+    inspect(ordered.find(a=>["failed","stale"].includes(a.status))||ordered.find(a=>a.status==="recorded")||null);
+    layout(window.innerWidth<820);
+    return root;
+}
+
+
+// A central engraved medallion and individual deterministic seals.
+function radialNode(a,s){
+    const node=el("button",a?"orbit-node":"orbit-node orbit-main");
+    node.type="button";
+    const {name,role}=a?agentIdentity(a):{name:s.provider,role:DeskI18n.t("Главный агент")};
+    const state=liveError?DeskI18n.t("Снимок"):a?agentState(a):liveStatuses[s.provider_status]||DeskI18n.t("Нет статуса");
+    const active=a?a.status==="recorded":["working","recorded"].includes(s.observation);
+    const alert=a?["failed","stale"].includes(a.status):["attention","stale"].includes(s.observation);
+    const done=a?a.status==="finished":["completed","recorded_completed"].includes(s.provider_status);
+    node.dataset.state=liveError?"idle":alert?"attention":active?"active":done?"done":"idle";
+    const task=a?(a.task_label||a.task||a.activity):s.title;
+    const model=(a||s).model;
+    const modelLabel=model&&model!=="unknown"?model.replace(/^gpt-/i,"GPT-").replace(/-astra$/i," Astra"):DeskI18n.t("Модель не указана");
+    const shortRoles=new Map([
+        [DeskI18n.t("Дизайнер интерфейса"),DeskI18n.t("UI-дизайнер")],
+        [DeskI18n.t("Продакт-менеджер"),DeskI18n.t("Продакт")],
+        [DeskI18n.t("Продуктовый дизайнер"),DeskI18n.t("Дизайнер")],
+        [DeskI18n.t("Взаимодействие"),DeskI18n.t("UX-дизайнер")]
+    ]);
+    node.title=[name,role,modelLabel,state,task,a?.relationship==="unlinked"?DeskI18n.t("Родитель неизвестен"):null].filter(Boolean).join(" · ");
+    node.setAttribute("aria-label",node.title);
+    const dot=el("span","orbit-indicator");
+    dot.setAttribute("aria-hidden","true");
+    let mark;
+    if(a)mark=agentSeal(a.id);
+    else{
+        mark=inkShape(null,"svg",{class:"orbit-insignia",viewBox:"-24 -24 48 48","aria-hidden":"true",fill:"none",stroke:"currentColor","stroke-width":1.55});
+        for(let i=0;i<6;i++)inkShape(mark,"ellipse",{rx:7,ry:21,transform:"rotate("+i*30+")"});
+        inkShape(mark,"circle",{r:4.2,stroke:"none",fill:"currentColor"});
+    }
+    const label=role||DeskI18n.t("Субагент");
+    return put(node,dot,mark,el("strong","orbit-name",name),
+        el("span","orbit-role",a&&window.innerWidth<820&&s.agents.length>=10?shortRoles.get(label)||label:label),
+        el("span","orbit-model",modelLabel));
+}
+
+// The viewBox is the only camera transform. Pointer positions are in client pixels.
+function bindOrbit(svg,baseWidth,baseHeight,state,changed){
+    const points=new Map();
+    const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
+    const limit=z=>clamp(z,.5,4);
+    let dragging=false,blockClick=false;
+    svg.setAttribute("tabindex","0");
+    if(!svg.hasAttribute("aria-label"))svg.setAttribute("aria-label",DeskI18n.t("Карта команды. Стрелки перемещают карту, плюс и минус меняют масштаб, ноль возвращает исходный вид."));
+    function draw(x,y,z){
+        const w=baseWidth/z,h=baseHeight/z;
+        // Keep enough of the map within reach even after a large fling.
+        state.zoom=z;
+        state.x=clamp(x,-.75*w,baseWidth-.25*w);
+        state.y=clamp(y,-.75*h,baseHeight-.25*h);
+        svg.setAttribute("viewBox",[state.x,state.y,w,h].join(" "));
+        changed?.();
+    }
+    function center(x,y){
+        draw(x-baseWidth/(2*state.zoom),y-baseHeight/(2*state.zoom),state.zoom);
+    }
+    function reset(){draw(0,0,1);}
+    function zoomBy(factor){
+        const z=limit(state.zoom*factor);
+        const delta=.5/state.zoom-.5/z;
+        draw(state.x+baseWidth*delta,state.y+baseHeight*delta,z);
+    }
+    function move(from,to,factor){
+        const r=svg.getBoundingClientRect();
+        // xMidYMid meet can letterbox the drawing on either axis.
+        const scale=Math.min(r.width/baseWidth,r.height/baseHeight);
+        if(!scale)return;
+        const cx=r.left+r.width/2,cy=r.top+r.height/2;
+        const z=limit(state.zoom*factor);
+        const x=state.x+(baseWidth/2+(from.x-cx)/scale)/state.zoom;
+        const y=state.y+(baseHeight/2+(from.y-cy)/scale)/state.zoom;
+        draw(x-(baseWidth/2+(to.x-cx)/scale)/z,y-(baseHeight/2+(to.y-cy)/scale)/z,z);
+    }
+    function gesture(){
+        const [a,b]=points.values();
+        if(!b)return a;
+        return {x:(a.x+b.x)/2,y:(a.y+b.y)/2,distance:Math.max(4,Math.hypot(a.x-b.x,a.y-b.y))};
+    }
+    svg.addEventListener("pointerdown",e=>{
+        if(e.button!==0||points.size>=2)return;
+        if(!points.size)blockClick=false;
+        points.set(e.pointerId,{x:e.clientX,y:e.clientY});
+        // Capture on the button itself so a tap still activates its native click.
+        const target=e.target.closest(".orbit-node")||svg;
+        target.setPointerCapture(e.pointerId);
+        if(points.size===2)dragging=blockClick=true;
+    });
+    svg.addEventListener("pointermove",e=>{
+        if(!points.has(e.pointerId))return;
+        const before=gesture();
+        if(!dragging&&Math.hypot(e.clientX-before.x,e.clientY-before.y)<5)return;
+        dragging=blockClick=true;
+        svg.classList.add("is-panning");
+        points.set(e.pointerId,{x:e.clientX,y:e.clientY});
+        const after=gesture();
+        move(before,after,points.size===2?after.distance/before.distance:1);
+    });
+    function release(e){
+        if(!points.delete(e.pointerId)||points.size)return;
+        dragging=false;
+        svg.classList.remove("is-panning");
+    }
+    for(const type of ["pointerup","pointercancel","lostpointercapture"])svg.addEventListener(type,release);
+    svg.addEventListener("click",e=>{
+        if(blockClick&&e.detail!==0){e.preventDefault();e.stopImmediatePropagation();}
+    },true);
+    svg.addEventListener("wheel",e=>{
+        if(!e.ctrlKey&&!e.metaKey)return;
+        e.preventDefault();
+        const unit=e.deltaMode===1?16:e.deltaMode===2?svg.clientHeight:1;
+        const at={x:e.clientX,y:e.clientY};
+        move(at,at,Math.exp(-clamp(e.deltaY*unit,-200,200)*.005));
+    },{passive:false});
+    svg.addEventListener("keydown",e=>{
+        if(e.ctrlKey||e.metaKey||e.altKey)return;
+        const step=.09/state.zoom;
+        switch(e.key){
+            case "+":case "=":zoomBy(1.25);break;
+            case "-":case "_":zoomBy(.8);break;
+            case "0":reset();break;
+            case "ArrowLeft":draw(state.x-baseWidth*step,state.y,state.zoom);break;
+            case "ArrowRight":draw(state.x+baseWidth*step,state.y,state.zoom);break;
+            case "ArrowUp":draw(state.x,state.y-baseHeight*step,state.zoom);break;
+            case "ArrowDown":draw(state.x,state.y+baseHeight*step,state.zoom);break;
+            default:return;
+        }
+        e.preventDefault();
+    });
+    svg.addEventListener("focusin",e=>{
+        if(points.size||!e.target.matches(".orbit-node:focus-visible"))return;
+        const frame=e.target.closest("foreignObject");
+        if(!frame)return;
+        const b=frame.getBoundingClientRect(),r=svg.getBoundingClientRect();
+        if(b.left<r.left||b.top<r.top||b.right>r.right||b.bottom>r.bottom){
+            move({x:b.left+b.width/2,y:b.top+b.height/2},{x:r.left+r.width/2,y:r.top+r.height/2},1);
+        }
+    });
+    draw(state.x||0,state.y||0,limit(state.zoom||1));
+    return {zoomBy,reset,center};
+}
 
 // Compare observed intervals on one local time axis. Never extrapolate to now.
 function teamTimeline(s){
@@ -1249,3 +1789,5 @@ function teamTimeline(s){
     desktop.addEventListener("change",applyNavigation);
     applyNavigation();
 })();
+
+matchMedia("(max-width:819px)").addEventListener("change",()=>{if(page==="live"&&location.hash==="#graph")render();});

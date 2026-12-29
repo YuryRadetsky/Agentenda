@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-alpha.31 — P0 reliability developer preview
+
+- One durable adaptive text engine for CLI and the local web workspace, with exact preview approval, atomic reservations, persistent attempt lineage, bounded handoff, and explicit owner acceptance of validated results.
+- Idempotent confirmations and interruption/cancellation handling. Unknown provider outcomes and restored backup grants are never automatically replayed.
+- Persistent run graphs for text and bound coding workflows, separate validation and acceptance evidence, and reported token coverage across attempts.
+- Harden local SQLite ownership/identity checks and concurrent initialization; verify migration, backup and recovery without relaxing file permissions.
+- Reproducible offline source and installer archives, with the installed HTTP entry points and demo graph exercised without model requests.
+
+## 0.1.0-alpha.30 — developer preview (candidate)
+
+- Build a reviewed workspace snapshot with a separate source ZIP and verify the installed runtime, demo and graph assets in a temporary home.
+- Adaptive text workflows and a model comparison graph show reported token usage and local validation results.
 
 - Optional coding route with an approved snapshot and request budget: isolate implementation, validate offline, repair at most once after a verified test failure, independently review the final diff and wait for owner acceptance. Reported token coverage is visible; no automatic adoption. An explicit owner decision can close review and verification tasks using current receipts after patch application.
 - Bounded automated quality pipeline: run approved offline tests first, then at most one independent Codex review of the same patch. No retry or automatic adoption.

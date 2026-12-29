@@ -168,3 +168,82 @@ class QualityPipelineTests(unittest.TestCase):
         self.assertEqual(result["status"], "needs_attention")
         self.assertFalse(result["review_requested"])
         self.assertEqual(self.calls.read_text().splitlines(), ["test"])
+
+    def test_duplicate_quality_confirmation_returns_existing_pipeline(self):
+        params=self.patch();plan=self.web.action('quality-preview',params)
+        body=dict(params,expected=plan['fingerprint'])
+        self.web.action('quality-run',body);self.web.thread.join(timeout=20)
+        self.assertFalse(self.web.thread.is_alive())
+        recovered=WorktreeWeb(Store(self.store.path),self.storage,self.discovery)
+        self.assertEqual(recovered.action('quality-run',body)['status'],'completed')
+        self.assertEqual(self.calls.read_text().splitlines(),['test','review'])
+        self.assertIsNone(recovered.thread)
+
+    def test_manual_reviewer_and_test_confirmation_are_idempotent(self):
+        params=self.patch();test=dict(params,kind='python-unittest')
+        plan=self.web.action('test-preview',test);body=dict(test,expected=plan['fingerprint'])
+        self.web.action('test-run',body);self.web.thread.join(timeout=15)
+        recovered=WorktreeWeb(Store(self.store.path),self.storage,self.discovery)
+        self.assertEqual(recovered.action('test-run',body)['status'],'passed')
+        plan=self.web.action('reviewer-preview',params);body=dict(params,expected=plan['fingerprint'])
+        self.web.action('reviewer-run',body);self.web.thread.join(timeout=15)
+        self.assertEqual(recovered.action('reviewer-run',body)['status'],'reviewed')
+        self.assertEqual(self.calls.read_text().splitlines(),['test','review'])
+        self.assertIsNone(recovered.thread)
+
+    def test_owner_acceptance_requires_all_supported_checks_or_explicit_risk(self):
+        from unittest.mock import patch
+        params=self.patch();self.run_pipeline(params)
+        adoption=dict(params,note='Owner inspected the synthetic review',allow_unverified=False)
+        self.assertEqual(self.web.action('adoption-preview',adoption)['manifest']['independent_review'],'reviewed')
+        original=worktree_tests.options
+        def extra(storage,jid):
+            return original(storage,jid)+[{'id':'npm-test','label':'Fixture other check','argv':[sys.executable,'-c','pass']}]
+        with patch('agentdesk.worktree_tests.options',side_effect=extra):
+            self.assertRaises(ValueError,self.web.action,'adoption-preview',adoption)
+            self.assertTrue(self.web.action('adoption-preview',dict(adoption,allow_unverified=True))['manifest']['allow_incomplete_evidence'])
+        self.assertEqual(self.web.action('adoption-status',{'id':self.jid})['status'],'not_started')
+
+    def test_quality_cancel_survives_restart_before_dispatch(self):
+        from unittest.mock import patch
+        params=self.patch();plan=self.web.action('quality-preview',params)
+        request=dict(params,expected=plan['fingerprint'])
+        original=self.web._action
+        def interrupted(action,body):
+            if action=='quality-run':raise KeyboardInterrupt
+            return original(action,body)
+        with patch.object(self.web,'_action',side_effect=interrupted):
+            with self.assertRaises(KeyboardInterrupt):self.web.action('quality-run',request)
+        reopened=WorktreeWeb(Store(self.store.path),self.storage,self.discovery)
+        cancelled=reopened.action('quality-cancel',params)
+        self.assertEqual(cancelled['status'],'interrupted_unknown')
+        self.assertTrue(cancelled['cancel_requested'])
+        restarted=WorktreeWeb(Store(self.store.path),self.storage,self.discovery)
+        receipt=restarted.action('quality-run',request)
+        self.assertEqual(receipt['status'],'interrupted_unknown')
+        self.assertTrue(receipt['cancel_requested'])
+        # Even if the original authorized worker wakes, it must see the marker.
+        result=quality_pipeline.execute(self.storage,self.jid,self.sha,plan['fingerprint'],self.discovery)
+        self.assertEqual(result['status'],'cancelled')
+        self.assertFalse(result['review_requested'])
+        self.assertFalse(self.calls.exists())
+
+    def test_other_controller_cancel_between_checks_prevents_review(self):
+        from unittest.mock import patch
+        params=self.patch();plan=self.web.action('quality-preview',params)
+        other=WorktreeWeb(Store(self.store.path),self.storage,self.discovery)
+        original=worktree_tests.execute
+        def cancel_after_test(*args,**kwargs):
+            result=original(*args,**kwargs)
+            self.assertEqual(result['status'],'passed')
+            self.assertTrue(other.action('quality-cancel',params)['cancel_requested'])
+            return result
+        with patch('agentdesk.worktree_tests.execute',side_effect=cancel_after_test):
+            self.web.action('quality-run',dict(params,expected=plan['fingerprint']))
+            self.web.thread.join(timeout=20)
+        self.assertFalse(self.web.thread.is_alive())
+        receipt=other.action('quality-status',params)
+        self.assertEqual(receipt['status'],'cancelled')
+        self.assertTrue(receipt['cancel_requested'])
+        self.assertFalse(receipt['review_requested'])
+        self.assertEqual(self.calls.read_text().splitlines(),['test'])

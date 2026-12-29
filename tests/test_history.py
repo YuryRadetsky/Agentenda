@@ -80,3 +80,127 @@ class HistoryTests(unittest.TestCase):
         # Server origins is computed from actual bind port for the test fixture.
         server.origins={base}
         with post({'Origin':base,'X-AgentDesk-Token':server.token}) as resp:self.assertEqual(json.load(resp)['events'][0]['action'],'start')
+
+    def _graph_worktree(self, run_id, task_id, jid, state, *, usage=None, adoption=False):
+        """Synthetic private receipt tree; never call a model or inspect Git."""
+        folder=self.storage/jid;folder.mkdir(mode=0o700)
+        manifest={'repository':str(self.repo),'files':['PRIVATE_FILENAME'],'commit':'a'*40}
+        def write(name,data):
+            (folder/name).write_text(json.dumps(data))
+        write('manifest.json',{'id':jid,'plan':{'manifest':manifest,'fingerprint':digest(manifest)},'workspace':str(folder/'workspace')})
+        if usage is not None:
+            write('execution.json',{'status':'review_required','usage':usage,'elapsed_seconds':4,
+                                    'requested_model':'gpt-fixture','output':'PRIVATE_OUTPUT'})
+        if adoption:
+            write('adoption.json',{'status':'applied','verified':True,'patch_sha256':'b'*64,'human_review_note':'PRIVATE_NOTE'})
+        with self.store.connection(True) as c:
+            c.execute('INSERT INTO worktree_bindings VALUES (?,?,?,?,?,?,?,?,?)',
+                      (jid,task_id,run_id,'developer','digest',1,state,self.at,self.at))
+            if usage is not None:self.store.event(c,run_id,task_id,'worktree_running',{'job_id':jid})
+            if adoption:self.store.event(c,run_id,task_id,'worktree_owner_recorded',{'job_id':jid})
+        return write
+
+    def _new_graph_run(self, rid, tid, *, status='pending', attempt=0):
+        with self.store.connection(True) as c:
+            c.execute('INSERT INTO runs VALUES (?,?,?,?,?,?)',(rid,self.pid,'workflow','A fictional task','{}',self.at))
+            c.execute("INSERT INTO tasks(id,run_id,step_key,ordinal,spec,status,attempt,updated_at) VALUES (?,?,?,?,?,?,?,?)",
+                      (tid,rid,'produce',0,'{"title":"Build a feature","deliverable":"PRIVATE_PROMPT"}',status,attempt,self.at))
+
+    def test_persistent_code_graph_counts_calls_and_only_final_checks(self):
+        from agentdesk.history import run_graph
+        rid='1'*16;tid='2'*16;a='a'*32;b='b'*32;pending='c'*32
+        self._new_graph_run(rid,tid,status='done',attempt=1)
+        u1=dict(input_tokens=60,output_tokens=5,cached_input_tokens=40)
+        u2=dict(input_tokens=100,output_tokens=11,cached_input_tokens=80)
+        ur=dict(input_tokens=20,output_tokens=3,cached_input_tokens=10)
+        w1=self._graph_worktree(rid,tid,a,'released',usage=u1)
+        w2=self._graph_worktree(rid,tid,b,'released',usage=u2,adoption=True)
+        self._graph_worktree(rid,tid,pending,'cancelled')
+        w1('test-python-unittest-'+'a'*64+'.json',{'patch_sha256':'a'*64,'kind':'python-unittest','status':'failed','verified':True,'exit_code':1,'output_excerpt':'PRIVATE_TEST'})
+        w2('test-python-unittest-'+'b'*64+'.json',{'patch_sha256':'b'*64,'kind':'python-unittest','status':'passed','verified':True,'exit_code':0,'output_excerpt':'PRIVATE_TEST'})
+        w2('reviewer-'+'b'*64+'.json',{'patch_sha256':'b'*64,'status':'reviewed','usage':ur,'report':'PRIVATE_REVIEW'})
+        w1('route.json',dict(route_id=a,status='awaiting_owner',stage='review',expires_at=self.now+42,
+                             max_model_calls=3,reserved_model_calls=3,final_job_id=b,final_patch_sha256='b'*64,
+                             attempts=[dict(job_id=a,patch_sha256='a'*64,edit_status='review_required',edit_usage=u1,
+                                 checks=[dict(kind='python-unittest',status='failed',verified=True,exit_code=1)]),
+                                 dict(job_id=b,patch_sha256='b'*64,edit_status='review_required',edit_usage=u2,review_requested=True,
+                                      review_usage=ur,checks=[dict(kind='python-unittest',status='passed',verified=True,exit_code=0)])]))
+        # Populate more recent bindings so a global limit would hide the run.
+        for i in range(60):
+            new_id=f'{i+32:016x}';new_task=f'{i+300:016x}';new_job=f'{i+200:032x}'
+            self._new_graph_run(new_id,new_task)
+            with self.store.connection(True) as c:
+                c.execute('INSERT INTO worktree_bindings VALUES (?,?,?,?,?,?,?,?,?)',
+                          (new_job,new_task,new_id,'developer','digest',1,'released',self.at,self.at))
+        reopened=Store(self.store.path)
+        with patch('agentdesk.worktrees.git',side_effect=AssertionError('Graph must not run Git')):
+            graph=run_graph(reopened,rid,self.storage,clock=lambda:self.now)
+        jobs=graph['jobs'];self.assertEqual(len(jobs),4)
+        self.assertEqual(graph['summary']['attempts'],3)
+        self.assertEqual(graph['summary']['reported_attempts'],3)
+        self.assertEqual(graph['summary']['total_tokens'],199)
+        self.assertEqual(graph['summary']['checks_total'],1)
+        self.assertEqual(graph['summary']['checks_passed'],1)
+        by_id={j['id']:j for j in jobs}
+        self.assertEqual(by_id[a]['checks'],[False]);self.assertFalse(by_id[a]['final'])
+        self.assertTrue(by_id[b]['final']);self.assertEqual(by_id[b]['escalated_from'],a)
+        self.assertTrue(by_id[b]['owner_recorded']);self.assertEqual(by_id[b]['adoption_status'],'applied')
+        independent=next(j for j in jobs if j['stage']=='reviewer');self.assertEqual(independent['review_of'],b)
+        self.assertIsNone(independent['checks']);self.assertFalse(independent['final'])
+        self.assertFalse(by_id[pending]['model_call'])
+        self.assertEqual(graph['routes'][0]['phase'],'accepted')
+        self.assertNotIn('PRIVATE_',json.dumps(graph));self.assertNotIn(str(self.repo),json.dumps(graph))
+
+    def test_unknown_review_receipt_and_missing_model_usage(self):
+        from agentdesk.history import run_graph
+        rid='3'*16;tid='4'*16;a='d'*32;self._new_graph_run(rid,tid)
+        u=dict(input_tokens=12,output_tokens=1)
+        put=self._graph_worktree(rid,tid,a,'review_required',usage=u)
+        patch_sha='c'*64
+        put('route.json',dict(route_id=a,status='running',stage='checking',expires_at=self.now+42,max_model_calls=2,reserved_model_calls=2,
+                              attempts=[dict(job_id=a,patch_sha256=patch_sha,edit_usage=u,review_requested=True)]))
+        graph=run_graph(Store(self.store.path),rid,self.storage,clock=lambda:self.now)
+        self.assertEqual(graph['routes'][0]['phase'],'interrupted_unknown')
+        self.assertEqual(graph['summary']['attempts'],2);self.assertEqual(graph['summary']['reported_attempts'],1)
+        self.assertIsNone(graph['summary']['total_tokens']);self.assertEqual(graph['summary']['reported_tokens'],13)
+        review=next(j for j in graph['jobs'] if j['stage']=='reviewer');self.assertEqual(review['status'],'interrupted_unknown')
+        self.assertEqual(review['tokens'],{});self.assertIsNone(review['checks'])
+        server_graph=run_graph(self.store,rid,self.storage,clock=lambda:self.now,active_route=('route',a))
+        self.assertEqual(server_graph['routes'][0]['phase'],'checking')
+
+    def test_code_run_graph_endpoint_requires_origin_and_uses_selected_storage(self):
+        from agentdesk.server import AppServer
+        import threading,urllib.request,urllib.error
+        rid='5'*16;tid='6'*16;a='f'*32;self._new_graph_run(rid,tid)
+        self._graph_worktree(rid,tid,a,'review_required',usage={'input_tokens':7,'output_tokens':1})
+        server=AppServer(self.store,0);server.worktree_web.storage=self.storage
+        self.addCleanup(server.server_close)
+        worker=threading.Thread(target=server.serve_forever,daemon=True);worker.start();self.addCleanup(server.shutdown)
+        base='http://127.0.0.1:'+str(server.server_port);server.origins={base}
+        def get(headers):
+            return urllib.request.urlopen(urllib.request.Request(base+'/api/history/graph',data=json.dumps({'run_id':rid}).encode(),headers={'Content-Type':'application/json',**headers}),timeout=3)
+        with self.assertRaises(urllib.error.HTTPError) as denied:get({})
+        self.assertEqual(denied.exception.code,403)
+        with get({'Origin':base,'X-AgentDesk-Token':server.token}) as resp:
+            payload=json.load(resp);self.assertEqual(payload['jobs'][0]['id'],a);self.assertEqual(payload['summary']['total_tokens'],8)
+
+    def test_approval_only_is_unknown_not_a_charged_attempt(self):
+        from agentdesk.history import run_graph
+        rid='7'*16;tid='8'*16;a='e'*32;b='9'*32
+        self._new_graph_run(rid,tid)
+        wa=self._graph_worktree(rid,tid,a,'released')
+        wa('web-editor.approval.json',{'fingerprint':'PRIVATE_APPROVAL'})
+        wb=self._graph_worktree(rid,tid,b,'review_required',usage={'input_tokens':2,'output_tokens':3})
+        sha='e'*64
+        wb('web-reviewer-'+sha+'.approval.json',{'fingerprint':'PRIVATE_APPROVAL'})
+        wb('web-test-'+sha+'-python-unittest.approval.json',{'fingerprint':'PRIVATE_APPROVAL'})
+        graph=run_graph(Store(self.store.path),rid,self.storage,clock=lambda:self.now)
+        self.assertEqual(graph['summary']['attempts'],1)
+        self.assertEqual(graph['summary']['unconfirmed_dispatches'],2)
+        self.assertEqual(graph['summary']['reported_tokens'],5)
+        self.assertIsNone(graph['summary']['total_tokens'])
+        self.assertEqual(graph['summary']['checks_unknown'],1)
+        unknown=[j for j in graph['jobs'] if j['unknown_dispatch']]
+        self.assertEqual(len(unknown),2)
+        self.assertTrue(all(j['status']=='interrupted_unknown' and not j['model_call'] for j in unknown))
+        self.assertNotIn('PRIVATE_',json.dumps(graph))

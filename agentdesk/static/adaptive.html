@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="agentdesk-token" content="__CSRF_TOKEN__">
+  <title>Adaptive text workflow · Agentenda</title>
+  <link rel="stylesheet" href="/adaptive.css">
+  <script defer src="/adaptive.js"></script>
+</head>
+<body>
+<main class="workspace">
+  <nav class="top-nav" aria-label="Workspace">
+    <a class="brand" href="/#overview"><span class="brand-mark" aria-hidden="true">A</span><span>Agentenda</span></a>
+    <div class="nav-end">
+      <a href="/worktrees" data-copy="codeLink">Code workflow</a>
+      <label class="lang"><span data-copy="language">Language</span><select id="language" aria-label="Language"><option value="en">English</option><option value="ru">Русский</option></select></label>
+    </div>
+  </nav>
+  <header class="hero">
+    <p class="eyebrow" data-copy="eyebrow">CONTROLLED EXECUTION</p>
+    <h1 data-copy="heading">Adaptive text workflow</h1>
+    <p data-copy="intro">Define a structured result, review the exact request, then follow each attempt until you accept a verified candidate.</p>
+  </header>
+  <ol class="steps" aria-label="Workflow stages" id="steps">
+    <li data-step="1" aria-current="step"><span class="step-number">1</span><span data-copy="step1">Define</span></li>
+    <li data-step="2"><span class="step-number">2</span><span data-copy="step2">Review plan</span></li>
+    <li data-step="3"><span class="step-number">3</span><span data-copy="step3">Execute & check</span></li>
+    <li data-step="4"><span class="step-number">4</span><span data-copy="step4">Owner decision</span></li>
+  </ol>
+  <p id="notice" class="notice" role="status" aria-live="polite" hidden></p>
+  <div class="layout">
+    <div class="main-column">
+      <section id="compose" class="card">
+        <h2 data-copy="newTask">New text task</h2>
+        <p class="sub" data-copy="virtualOnly">This route works with a virtual project only. Repository files are not included.</p>
+        <form id="task-form">
+          <label for="project" data-copy="project">Virtual project</label>
+          <select id="project" required></select>
+          <p class="sub inline-note" id="empty-projects" hidden><span data-copy="noVirtual">No virtual projects yet.</span> <a href="/#projects" data-copy="createProject">Create a virtual project</a>.</p>
+          <label for="task-title" data-copy="title">Task title</label>
+          <input id="task-title" type="text" maxlength="100" required autocomplete="off" data-placeholder="titleHint" placeholder="Summarize a request">
+          <label for="brief" data-copy="brief">Instructions to the model</label>
+          <textarea id="brief" rows="4" maxlength="1300" required data-placeholder="briefHint" placeholder="Describe the input, constraints and the result you expect. Do not include secrets."></textarea>
+          <div class="field-grid">
+            <div><label for="level" data-copy="level">Complexity</label><select id="level"><option value="simple" data-copy="simple">Simple</option><option value="medium" data-copy="medium" selected>Medium</option><option value="complex" data-copy="complex">Complex</option></select></div>
+            <div><label for="budget" data-copy="budget">Maximum model requests</label><select id="budget"><option value="1" data-copy="single">1 request</option><option value="2" data-copy="double">2 requests, if needed</option></select></div>
+          </div>
+          <p id="budget-hint" class="sub inline-note"></p>
+          <div class="section-heading"><h3 data-copy="validation">Validation rules</h3><button type="button" class="secondary small" id="add-field" data-copy="addField">+ Add field</button></div>
+          <p class="sub" data-copy="validationHelp">Require JSON field names and types. Optional expected values are compared locally; a matching type alone does not establish correctness.</p>
+          <div id="fields" class="fields"></div>
+          <p class="callout" data-copy="privacy">Only text, no repository files. A confirmed request uses your signed-in Codex allowance or configured billing. Preview and local validation use no model calls.</p>
+          <button type="submit" id="preview" class="primary" data-copy="preview">Review execution plan</button>
+        </form>
+      </section>
+      <section id="plan-card" class="card" hidden>
+        <div class="section-heading"><h2 data-copy="reviewPlan">Review the execution plan</h2><span class="badge neutral" data-copy="notStarted">Not started</span></div>
+        <p class="sub" data-copy="planInfo">Check the text, models, validation and request limit. This exact plan is what you authorize.</p>
+        <dl class="metrics" id="plan-metrics"></dl>
+        <p id="plan-risk" class="callout" data-copy="planRisk">No repository access. Model calls may consume your allowance or incur charges. The request count and duration are limits, not a guaranteed monetary or token cap.</p>
+        <details open><summary data-copy="exactPlan">Exact approved plan</summary><pre id="plan-json"></pre></details>
+        <label class="check"><input type="checkbox" id="confirm-plan"><span data-copy="confirmText">I reviewed this plan and authorize up to the displayed number of model requests.</span></label>
+        <div class="actions"><button type="button" class="primary" id="confirm" disabled data-copy="confirm">Confirm and start</button><button type="button" class="secondary" id="edit-plan" data-copy="editPlan">Edit task</button></div>
+      </section>
+      <section id="run-card" class="card" hidden>
+        <div class="section-heading"><h2 id="run-title" data-copy="route">Execution route</h2><span class="badge neutral" id="run-state"></span></div>
+        <p id="run-phase" class="sub" role="status" aria-live="polite"></p>
+        <dl class="metrics" id="run-metrics"></dl>
+        <p id="run-note" class="callout" hidden></p>
+        <div class="actions route-actions"><a class="button secondary" id="graph-link" href="/#graph" data-copy="openGraph">Open run graph ↗</a><button type="button" class="secondary" id="refresh" data-copy="refresh">Refresh</button><button type="button" class="secondary" id="new-task" data-copy="newRoute">New task</button></div>
+        <div id="cancel-block" hidden>
+          <details id="cancel-details"><summary data-copy="cancelRoute">Cancel this route</summary><p class="sub" data-copy="cancelInfo">No further requests will be started. A request already delivered to the provider may still consume allowance. Saved attempts remain in the history.</p><button id="cancel" type="button" class="danger" data-copy="cancelConfirm">Confirm cancellation</button></details>
+        </div>
+        <div class="section-heading attempts-heading"><h3 data-copy="attempts">Attempts</h3><span class="sub" id="attempt-count"></span></div>
+        <p class="sub" data-copy="attemptsInfo">Provider response, validation and owner acceptance are separate. Open each attempt to inspect the saved draft.</p>
+        <div id="attempt-list" class="attempts"></div>
+      </section>
+      <section id="detail-card" class="card" hidden>
+        <div class="section-heading"><h2 data-copy="inspect">Inspect attempt</h2><button id="close-detail" type="button" class="secondary small" data-copy="close">Close</button></div>
+        <p id="detail-status" class="sub"></p>
+        <div class="compare-grid">
+          <div><h3 id="draft-title" data-copy="draft">Saved model response</h3><pre id="draft"></pre></div>
+          <div id="comparison" hidden><h3 id="compare-title" data-copy="comparison">Previous attempt</h3><pre id="compare-draft"></pre></div>
+        </div>
+        <p id="detail-note" class="callout" hidden></p>
+        <div id="compare-block" hidden><label for="compare-select" data-copy="compareWith">Compare with another attempt</label><div class="actions compare-actions"><select id="compare-select"></select><button id="compare" type="button" class="secondary" data-copy="compare">Compare</button></div></div>
+        <form id="adopt-form" hidden>
+          <h3 data-copy="decision">Owner decision</h3>
+          <p class="sub" data-copy="adoptInfo">Adopting confirms this exact saved response. It does not start another model request.</p>
+          <label for="review-note" data-copy="reviewNote">Review note</label>
+          <textarea id="review-note" rows="3" required maxlength="1000" data-placeholder="reviewHint" placeholder="Describe what you checked before accepting."></textarea>
+          <label class="check"><input id="adopt-check" type="checkbox"><span data-copy="adoptCheck">I reviewed the saved response and accept it as the result.</span></label>
+          <button class="primary" id="adopt" type="submit" disabled data-copy="acceptResponse">Accept this response</button>
+        </form>
+      </section>
+    </div>
+    <aside class="card history-card" aria-labelledby="history-title">
+      <div class="section-heading"><h2 id="history-title" data-copy="history">Recent routes</h2><button id="load-history" type="button" class="secondary small" data-copy="refresh">Refresh</button></div>
+      <p class="sub" data-copy="historyInfo">Return to saved attempts after a restart. Each route has a stable link.</p>
+      <div id="history" class="history-list"><p class="sub" data-copy="loading">Loading…</p></div>
+    </aside>
+  </div>
+</main>
+</body>
+</html>

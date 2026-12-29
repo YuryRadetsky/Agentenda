@@ -4,7 +4,7 @@
 
 A local-first workspace for planning, supervising, and reviewing AI coding-agent work.
 
-Created by Yury Radetsky · Apache 2.0 · Developer alpha 0.1.0-alpha.29
+Created by Yury Radetsky · Apache 2.0 · Developer alpha 0.1.0-alpha.31
 
 [Русская версия](README.ru.md) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Security](SECURITY.md)
 
@@ -41,6 +41,10 @@ Agentenda puts those questions in one workspace without replacing your existing 
 | Unsure what an integration will send | Preview of the scope and exact approved request |
 
 Agentenda is not another LLM, chat client, or agent framework. It works alongside Claude Code and Codex. You can also use its manual workflow without an AI account.
+
+### Verified structured text routes
+
+The **Adaptive routing** workspace (`/adaptive`) lets you review an exact structured-text task, selected models, time limit and maximum number of requests before authorizing it. A virtual project does not share repository files. A local validator checks the required JSON fields and, if supplied, reference values; these checks do not prove general factual correctness. The queue and attempt history are persisted locally. Identical confirmations return the same run, a lost provider outcome is not automatically replayed, and the final checked response remains a draft until the owner accepts it. The history graph records attempts, validation and adoption separately, including incomplete reported usage. See [the guide](docs/ADAPTIVE.ru.md).
 
 ## How it works
 

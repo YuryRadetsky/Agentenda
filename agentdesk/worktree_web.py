@@ -1,11 +1,13 @@
 """Loopback-only worktree journey; source paths come from the project registry."""
 from __future__ import annotations
+import json
 import os
 import threading
 from pathlib import Path
 from . import worktrees,worktree_runner,worktree_bindings as bindings,worktree_reviewer,worktree_tests,worktree_adoption
 from .provider_transport import discover
 from . import quality_pipeline, worktree_route
+from .safe_io import read_object
 
 class WorktreeWeb:
     def __init__(self,store,storage=None,discovery=discover):
@@ -16,7 +18,7 @@ class WorktreeWeb:
             with store.connection() as conn:recovered=conn.execute("SELECT 1 FROM settings WHERE key='recovery_fence'").fetchone()
             storage=store.path.with_name(store.path.name+".isolated-worktrees") if recovered else worktrees.default_root()
         self.storage=Path(storage);self.discovery=discovery
-        self.lock=threading.Lock();self.thread=None;self.active=None;self.stop_event=None;self.start_errors={}
+        self.lock=threading.RLock();self.thread=None;self.active=None;self.stop_event=None;self.start_errors={}
     def projects(self):
         with self.store.connection() as conn:
             return [dict(r) for r in conn.execute('SELECT id,name,path FROM projects WHERE path IS NOT NULL ORDER BY name,id')]
@@ -72,11 +74,72 @@ class WorktreeWeb:
         with self.lock:
             jid=self.active;thread=self.thread
             if self.stop_event:self.stop_event.set()
+        route=getattr(self,'route_active',None)
+        if route:
+            try:worktree_route.cancel(self.storage,route[1])
+            except (ValueError,OSError):pass
         if jid:
             try:worktree_runner.cancel(self.storage,jid)
             except (ValueError,OSError):pass
         if thread and thread.is_alive():thread.join(timeout=3)
+    # Manual launch approvals, like automatic route approvals, are durable
+    # before the HTTP response. Existing individual dispatch claims still
+    # fence the actual worker. No acknowledgement can cause a replay.
+    _manual={
+        'run':('editor','run-preview','status',{'id','brief','timeout'}),
+        'quality-run':('quality','quality-preview','quality-status',{'id','sha'}),
+        'test-run':('test','test-preview','test-status',{'id','sha','kind'}),
+        'reviewer-run':('reviewer','reviewer-preview','reviewer-status',{'id','sha'}),
+    }
+    def approval_path(self,kind,body):
+        jid=body['id'];_,folder,_=worktrees.load(self.storage,jid)
+        sha=body.get('sha');check=body.get('kind')
+        if kind=='quality':quality_pipeline.paths(self.storage,jid,sha)
+        elif kind=='reviewer':worktree_reviewer.paths(self.storage,jid,sha)
+        elif kind=='test':worktree_tests.paths(self.storage,jid,sha,check)
+        name='web-'+kind+('-'+sha if sha is not None else '')+('-'+check if check is not None else '')+'.approval.json'
+        return folder/name
+    def approved_status(self,path,status,body):
+        result=self._action(status,{k:v for k,v in body.items() if k in ('id','sha','kind')})
+        active=getattr(self,'manual_request',None)==path and self.thread and self.thread.is_alive()
+        if (path.exists() or path.is_symlink()) and result['status'] in ('not_started','prepared','initializing','starting','running','failed_to_start'):
+            if active:result['status']='running' if result['status']=='running' else 'starting'
+            else:result.update(status='interrupted_unknown',error='Approval was recorded; worker outcome unknown. No retry.')
+        return result|{'id':body['id']}
     def action(self,action,body):
+        if action in self._manual:
+            kind,preview,status,fields=self._manual[action]
+            if set(body)!=fields|{'expected'}:raise ValueError('Invalid worktree approval')
+            path=self.approval_path(kind,body);fingerprint=worktrees.digest(body)
+            with self.lock:
+                def existing():
+                    approved=read_object(path,4096,optional=True)
+                    if approved is None:return None
+                    if approved.get('submission')!=fingerprint:raise ValueError('A different request was already approved; no restart')
+                    return self.approved_status(path,status,body)
+                prior=existing()
+                if prior is not None:return prior
+                if self.thread and self.thread.is_alive():raise ValueError('An isolated execution is already active')
+                plan=self._action(preview,{k:body[k] for k in fields})
+                if plan['fingerprint']!=body['expected']:raise ValueError('Execution plan changed; approve it again')
+                try:fd=os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+                except FileExistsError:
+                    prior=existing()
+                    if prior is not None:return prior
+                    raise ValueError('Existing approval cannot be identified; no retry') from None
+                with os.fdopen(fd,'w') as stream:
+                    json.dump({'submission':fingerprint,'fingerprint':body['expected']},stream)
+                    stream.flush();os.fsync(stream.fileno())
+                self.manual_request=path
+                return self._action(action,body)
+        for kind,preview,status,fields in self._manual.values():
+            if action==preview and set(body)==fields:
+                path=self.approval_path(kind,body)
+                if path.exists() or path.is_symlink():raise ValueError('An approval already exists; inspect saved receipts')
+            if action==status and set(body)==fields-{'brief','timeout'}:
+                with self.lock:return self.approved_status(self.approval_path(kind,body),status,body)
+        return self._action(action,body)
+    def _action(self,action,body):
         if action=='projects' and not body:return {'projects':self.projects(),'jobs':self.jobs()}
         if action=='record-task-result' and set(body) in ({'id','report'},{'id','report','complete_quality'}):
             self.record(body['id']);return worktree_adoption.record_task_result(self.store,self.storage,body['id'],body['report'],body.get('complete_quality',False))
@@ -102,23 +165,35 @@ class WorktreeWeb:
                 with self.lock:
                     if key==getattr(self,'route_active',None) and not result['attempts'] and result['status'] in ('not_started','interrupted_unknown'):result['status']='starting'
                     elif key in self.start_errors and result['status']=='not_started':result.update(status='failed_to_start',error=self.start_errors[key])
-                    elif result['status']=='running' and key!=getattr(self,'route_active',None):result.update(status='interrupted_unknown',error='Route not managed by this process; inspect individual receipts')
+                    elif result['status'] in ('starting','running') and key!=getattr(self,'route_active',None):result.update(status='interrupted_unknown',error='Route not managed by this process; inspect individual receipts')
                 return result
             if action=='route-preview':
                 return worktree_route.preview(self.storage,jid,body['brief'],body['timeout'],body['max_edits'],self.discovery,worktree_route.context_for(self.store,jid,'prepared'))
             with self.lock:
                 if action=='route-cancel':
-                    if key!=getattr(self,'route_active',None) or not self.stop_event:raise ValueError('No matching active route')
-                    self.stop_event.set()
-                    return {'status':'cancelling'}
+                    result=worktree_route.cancel(self.storage,jid)
+                    if key==getattr(self,'route_active',None) and self.stop_event and result.get('cancel_requested'):
+                        self.stop_event.set()
+                        return {'id':jid,'status':'cancelling','cancel_requested':True}
+                    if result['status'] in ('starting','running') and key!=getattr(self,'route_active',None):
+                        result.update(status='interrupted_unknown',error='Route not managed by this process; inspect individual receipts')
+                    return result
+                repeated=worktree_route.same_submission(self.storage,jid,body['brief'],body['timeout'],body['max_edits'],body['expected'])
+                if repeated is not None:
+                    if repeated['status'] in ('starting','running') and key!=getattr(self,'route_active',None):
+                        repeated.update(status='interrupted_unknown',error='Route not managed by this process; inspect individual receipts')
+                    return repeated|{'id':jid}
                 if self.thread and self.thread.is_alive():raise ValueError('An isolated execution is already active')
-                plan=worktree_route.preview(self.storage,jid,body['brief'],body['timeout'],body['max_edits'],self.discovery,worktree_route.context_for(self.store,jid,'prepared'))
-                if plan['fingerprint']!=body['expected']:raise ValueError('Route plan changed; approve it again')
+                launch=worktree_route.authorize(self.store,self.storage,jid,body['brief'],body['timeout'],body['max_edits'],body['expected'],self.discovery)
+                if launch is None:
+                    result=worktree_route.status(self.storage,jid)
+                    if result['status'] in ('starting','running'):result.update(status='interrupted_unknown',error='Route not managed by this process; inspect individual receipts')
+                    return result|{'id':jid}
                 self.active=jid;self.route_active=key;self.stop_event=threading.Event();self.start_errors.pop(key,None)
                 def on_attempt(attempt_id):
                     with self.lock:self.active=attempt_id
                 def worker():
-                    try:worktree_route.execute(self.store,self.storage,jid,body['brief'],body['timeout'],body['max_edits'],body['expected'],self.discovery,self.stop_event,on_attempt)
+                    try:worktree_route.execute(self.store,self.storage,jid,body['brief'],body['timeout'],body['max_edits'],body['expected'],self.discovery,self.stop_event,on_attempt,launch=launch)
                     except (ValueError,OSError):
                         with self.lock:self.start_errors[key]='Route could not start; review a fresh plan'
                     finally:
@@ -137,6 +212,7 @@ class WorktreeWeb:
                     return True
                 except (ValueError,OSError):return False
             if action=='quality-preview':
+                worktree_route.require_manual_evidence_action(self.storage,jid)
                 if not current():raise ValueError('Workflow task binding changed')
                 return quality_pipeline.preview(self.storage,jid,sha,self.discovery)
             if action=='quality-status':
@@ -148,10 +224,16 @@ class WorktreeWeb:
                 return result
             with self.lock:
                 if action=='quality-cancel':
-                    if key!=getattr(self,'quality_active',None) or not self.stop_event:raise ValueError('No matching active quality pipeline')
-                    self.stop_event.set()
-                    return {'status':'cancelling'}
+                    approval=self.approval_path('quality',body)
+                    result=quality_pipeline.cancel(self.storage,jid,sha,approved=approval.exists())
+                    if result.get('cancel_requested') and key==getattr(self,'quality_active',None) and self.stop_event:
+                        self.stop_event.set()
+                        return {'id':jid,'status':'cancelling','cancel_requested':True}
+                    if result['status'] in ('not_started','running'):
+                        result.update(status='interrupted_unknown',error='Cancellation recorded; worker outcome unknown. No retry.')
+                    return result|{'id':jid}
                 if self.thread and self.thread.is_alive():raise ValueError('An isolated execution is already active')
+                worktree_route.require_manual_evidence_action(self.storage,jid)
                 if not current():raise ValueError('Workflow task binding changed')
                 plan=quality_pipeline.preview(self.storage,jid,sha,self.discovery)
                 if plan['fingerprint']!=body['expected']:raise ValueError('Quality plan changed; approve it again')
@@ -168,7 +250,9 @@ class WorktreeWeb:
             self.record(body['id']);return {'options':worktree_tests.options(self.storage,body['id'])}
         if action in ('test-preview','test-status') and set(body)=={'id','sha','kind'}:
             self.record(body['id'])
-            if action=='test-preview':return worktree_tests.preview(self.storage,body['id'],body['sha'],body['kind'],self.discovery)
+            if action=='test-preview':
+                worktree_route.require_manual_evidence_action(self.storage,body['id'])
+                return worktree_tests.preview(self.storage,body['id'],body['sha'],body['kind'],self.discovery)
             result=worktree_tests.status(self.storage,body['id'],body['sha'],body['kind'])
             with self.lock:
                 error=self.start_errors.get(('test',body['id'],body['sha'],body['kind']))
@@ -178,6 +262,7 @@ class WorktreeWeb:
             jid=body['id'];sha=body['sha'];kind=body['kind'];expected=body['expected'];self.record(jid)
             with self.lock:
                 if self.thread and self.thread.is_alive():raise ValueError('An isolated execution is already active')
+                worktree_route.require_manual_evidence_action(self.storage,jid)
                 plan=worktree_tests.preview(self.storage,jid,sha,kind,self.discovery)
                 if plan['fingerprint']!=expected:raise ValueError('Test plan changed; approve it again')
                 self.active=jid;self.stop_event=threading.Event();key=('test',jid,sha,kind);self.start_errors.pop(key,None)
@@ -190,7 +275,7 @@ class WorktreeWeb:
                 self.thread=threading.Thread(target=worker,daemon=True,name='agentdesk-offline-tests');self.thread.start()
             return {'id':jid,'status':'starting'}
         if action=='reviewer-preview' and set(body)=={'id','sha'}:
-            self.record(body['id']);return worktree_reviewer.preview(self.storage,body['id'],body['sha'],self.discovery)
+            self.record(body['id']);worktree_route.require_manual_evidence_action(self.storage,body['id']);return worktree_reviewer.preview(self.storage,body['id'],body['sha'],self.discovery)
         if action=='reviewer-status' and set(body)=={'id','sha'}:
             self.record(body['id']);result=worktree_reviewer.status(self.storage,body['id'],body['sha'])
             with self.lock:error=self.start_errors.get(('reviewer',body['id'],body['sha']))
@@ -200,6 +285,7 @@ class WorktreeWeb:
             jid=body['id'];sha=body['sha'];expected=body['expected'];self.record(jid)
             with self.lock:
                 if self.thread and self.thread.is_alive():raise ValueError('An isolated Codex execution is already active')
+                worktree_route.require_manual_evidence_action(self.storage,jid)
                 plan=worktree_reviewer.preview(self.storage,jid,sha,self.discovery)
                 if plan['fingerprint']!=expected:raise ValueError('Review plan changed; approve it again')
                 self.active=jid;self.stop_event=threading.Event();key=('reviewer',jid,sha);self.start_errors.pop(key,None)

@@ -35,7 +35,9 @@ def preview(storage,jid,sha,discovery=discover):
 
 def save(path,state):
     tmp=path.with_name(path.name+'-'+uuid.uuid4().hex+'.tmp')
-    with tmp.open('x') as out:json.dump(state,out,ensure_ascii=False,indent=2)
+    fd=os.open(tmp,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+    with os.fdopen(fd,'w') as out:
+        json.dump(state,out,ensure_ascii=False,indent=2);out.flush();os.fsync(out.fileno())
     os.replace(tmp,path)
 
 
@@ -59,7 +61,7 @@ def execute(storage,jid,sha,expected,discovery=discover,stop_event=None):
     job,path,claim=paths(storage,jid,sha)
     try:fd=os.open(claim,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600);os.close(fd)
     except FileExistsError:raise ValueError('Review already claimed; no retry') from None
-    state={'status':'running','patch_sha256':sha,'started_at':time.time(),'verified':False,'merged':False};save(path,state)
+    state={'status':'running','patch_sha256':sha,'started_at':time.time(),'plan_fingerprint':expected,'requested_model':'inherit','verified':False,'merged':False};save(path,state)
     child=None;started=time.monotonic()
     try:
         if stop_event and stop_event.is_set():raise KeyboardInterrupt

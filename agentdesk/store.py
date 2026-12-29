@@ -4,10 +4,12 @@ import json
 import os
 import sqlite3
 import stat
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime,timezone
 from pathlib import Path
+from . import __version__
 from .workflow import validate_workflow
 from .registry import delegation_status
 from . import workspace
@@ -80,45 +82,126 @@ class Store:
     def __init__(self,path:Path):
         self.path=path.expanduser().absolute()
         if self.path.is_symlink() or self.path.parent.is_symlink():raise ValueError("Database aliases are not allowed")
-        self.path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
-        self._check_database_files()
-        if not self.path.exists():
+        self._database_identity=None
+        self._directory_identity=None
+        try:self.path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
+        except OSError:raise ValueError("Cannot create or verify database directory") from None
+        self._check_database_files(creating=True)
+        if self._database_identity is None:
             try:fd=os.open(self.path,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
-            except FileExistsError:pass
-            else:os.close(fd)
+            except FileExistsError:pass # Concurrent initialization; open the same verified file below.
+            except OSError:raise ValueError("Cannot create database safely") from None
+            else:
+                try:
+                    info=os.fstat(fd)
+                    self._database_identity=(info.st_dev,info.st_ino)
+                finally:os.close(fd)
+        # One transaction for schema migration and workspace initialization.
+        # An interrupted upgrade leaves the old schema and its data intact.
         with self.connection() as conn:
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.executescript(SCHEMA + EXECUTION_SCHEMA + LOCAL_SCHEMA + LIFECYCLE_SCHEMA + DISPATCH_SCHEMA + PROVIDER_SCHEMA + WORKTREE_SCHEMA + PROVIDER_AUTO_SCHEMA)
-        with self.connection(True) as conn:
+            self._enable_wal(conn)
+            conn.executescript("BEGIN IMMEDIATE;"+SCHEMA + EXECUTION_SCHEMA + LOCAL_SCHEMA + LIFECYCLE_SCHEMA + DISPATCH_SCHEMA + PROVIDER_SCHEMA + WORKTREE_SCHEMA + PROVIDER_AUTO_SCHEMA)
             workspace.initialize(conn)
             if 'quality_verdict' not in {r[1] for r in conn.execute('PRAGMA table_info(tasks)')}:
                 conn.execute("ALTER TABLE tasks ADD COLUMN quality_verdict TEXT NOT NULL DEFAULT ''")
             if 'dependencies' not in {r[1] for r in conn.execute('PRAGMA table_info(local_jobs)')}:
                 conn.execute("ALTER TABLE local_jobs ADD COLUMN dependencies TEXT NOT NULL DEFAULT '[]'")
+            self._check_database_files()
+            conn.commit()
         self.execution=Execution(self)
         self.local_execution=LocalExecution(self)
         self.dispatcher=Dispatcher(self)
         self.provider_execution=ProviderExecution(self)
         self.provider_auto=ProviderAuto(self)
-    def _check_database_files(self):
-        if self.path.is_symlink() or self.path.parent.is_symlink():raise ValueError("Database aliases are not allowed")
+    def _enable_wal(self,conn):
+        # SQLite can return SQLITE_BUSY without waiting when two fresh
+        # processes try to change the journal mode. Retrying this local,
+        # idempotent PRAGMA is safe, unlike replaying a paid provider call.
+        # Bound the retry and revalidate the file before every attempt.
+        conn.execute("PRAGMA busy_timeout=250")
+        deadline=time.monotonic()+3
+        try:
+            while True:
+                self._check_database_files()
+                try:
+                    mode=conn.execute("PRAGMA journal_mode").fetchone()[0]
+                    if mode.lower()=="wal":return
+                    mode=conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+                    if mode.lower()=="wal":return
+                    raise ValueError("Database could not enter WAL mode")
+                except sqlite3.OperationalError as exc:
+                    code=getattr(exc,"sqlite_errorcode",0)&255
+                    if code not in (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED) or time.monotonic()>=deadline:
+                        raise
+                    time.sleep(0.025)
+        finally:
+            conn.execute("PRAGMA busy_timeout=10000")
+
+    def _check_database_directory(self):
+        # SQLite creates its journal beside the DB. Do not rely on the DB's
+        # mode alone: a writable/replaced directory can substitute its names.
+        # System aliases in ancestors (macOS /var) are permitted but pinned.
+        try:
+            parent=self.path.parent
+            info=parent.lstat()
+            canonical=parent.resolve(strict=True)
+        except (OSError,RuntimeError):
+            raise ValueError("Cannot verify database directory") from None
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode & 0o022:
+            raise ValueError("Database directory must be owned by you and not writable by other users")
+        identity=(info.st_dev,info.st_ino,canonical)
+        if self._directory_identity is not None and identity!=self._directory_identity:
+            raise ValueError("Database directory replaced; reopen the workspace")
+        self._directory_identity=identity
+
+    def _check_database_files(self, *, creating=False):
+        self._check_database_directory()
         for suffix in ("","-wal","-shm","-journal"):
-            p=Path(str(self.path)+suffix)
-            try:info=p.lstat()
-            except FileNotFoundError:continue
-            if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or info.st_nlink!=1 or info.st_mode & 0o077:
-                raise ValueError("Database and sidecars must be regular owner-only files; check permissions before opening")
+            path=Path(str(self.path)+suffix)
+            for attempt in range(2):
+                try:
+                    info=path.lstat()
+                except FileNotFoundError:
+                    if not suffix and not creating:
+                        raise ValueError("Database disappeared; reopen the workspace") from None
+                    break
+                except OSError:
+                    raise ValueError("Cannot verify database file metadata") from None
+                if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode & 0o077:
+                    raise ValueError("Database and sidecars must be regular owner-only files; check permissions before opening")
+                # macOS can return a zero-link inode as the last SQLite connection
+                # unlinks a sidecar. Recheck that name once and validate any replacement.
+                if suffix and info.st_nlink==0 and attempt==0:
+                    continue
+                if info.st_nlink!=1:
+                    raise ValueError("Database and sidecars must have exactly one link")
+                if not suffix:
+                    identity=(info.st_dev,info.st_ino)
+                    if self._database_identity is not None and identity!=self._database_identity:
+                        raise ValueError("Database replaced; reopen the workspace")
+                    self._database_identity=identity
+                break
+
     @contextmanager
     def connection(self,write=False):
         self._check_database_files()
-        conn=sqlite3.connect(self.path,timeout=10)
-        conn.row_factory=sqlite3.Row
-        conn.execute("PRAGMA foreign_keys=ON")
-        conn.execute("PRAGMA trusted_schema=OFF")
+        try:conn=sqlite3.connect(self.path.as_uri()+"?mode=rw",timeout=10,uri=True)
+        except sqlite3.Error:
+            raise ValueError("Cannot open verified database; check integrity and permissions") from None
         try:
+            self._check_database_files()
+            conn.row_factory=sqlite3.Row
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute("PRAGMA trusted_schema=OFF")
             if write:conn.execute("BEGIN IMMEDIATE")
             yield conn
+            self._check_database_files()
             if write:conn.commit()
+        except sqlite3.Error:
+            conn.rollback()
+            # Do not expose SQL, prompt values, local paths or tracebacks
+            # through the database error text used by API/worker diagnostics.
+            raise ValueError("Database operation failed; check integrity and concurrent access") from None
         except BaseException:
             conn.rollback();raise
         finally:conn.close()
@@ -220,20 +303,23 @@ class Store:
         return project_id
 
     def start_run(self,project_id,workflow_id,title):
+        with self.connection(True) as conn:
+            return self.start_run_in(conn,project_id,workflow_id,title)
+
+    def start_run_in(self,conn,project_id,workflow_id,title):
         title=short(title,"Run title",180)
         project_id=short(project_id,"Project ID",64)
         workflow_id=short(workflow_id,"Workflow ID",64)
-        with self.connection(True) as conn:
-            if not conn.execute("SELECT 1 FROM projects WHERE id=?",(project_id,)).fetchone():raise ValueError("Unknown project")
-            workflow=conn.execute("SELECT definition FROM workflows WHERE id=?",(workflow_id,)).fetchone()
-            if not workflow:raise ValueError("Unknown workflow")
-            snapshot=json.loads(workflow["definition"]);validate_workflow(snapshot["steps"])
-            rid=uid();created=now()
-            conn.execute("INSERT INTO runs VALUES (?,?,?,?,?,?)",(rid,project_id,workflow_id,title,dump(snapshot),created))
-            for ordinal,step in enumerate(snapshot["steps"]):
-                conn.execute("INSERT INTO tasks(id,run_id,step_key,ordinal,spec,status,updated_at) VALUES (?,?,?,?,?,'pending',?)",
-                             (uid(),rid,step["key"],ordinal,dump(step),created))
-            self.event(conn,rid,None,"run_created",{"title":title})
+        if not conn.execute("SELECT 1 FROM projects WHERE id=?",(project_id,)).fetchone():raise ValueError("Unknown project")
+        workflow=conn.execute("SELECT definition FROM workflows WHERE id=?",(workflow_id,)).fetchone()
+        if not workflow:raise ValueError("Unknown workflow")
+        snapshot=json.loads(workflow["definition"]);validate_workflow(snapshot["steps"])
+        rid=uid();created=now()
+        conn.execute("INSERT INTO runs VALUES (?,?,?,?,?,?)",(rid,project_id,workflow_id,title,dump(snapshot),created))
+        for ordinal,step in enumerate(snapshot["steps"]):
+            conn.execute("INSERT INTO tasks(id,run_id,step_key,ordinal,spec,status,updated_at) VALUES (?,?,?,?,?,'pending',?)",
+                         (uid(),rid,step["key"],ordinal,dump(step),created))
+        self.event(conn,rid,None,"run_created",{"title":title})
         return rid
 
     def event(self,conn,run_id,task_id,action,detail,actor="local-owner"):
@@ -356,7 +442,7 @@ class Store:
         with self.connection(True) as conn:
             return self.transition_in(conn,task_id,action,result,artifact,verdict,expected_attempt)
 
-    def transition_in(self,conn,task_id,action,result="",artifact="",verdict="",expected_attempt=None):
+    def transition_in(self,conn,task_id,action,result="",artifact="",verdict="",expected_attempt=None,*,authority=None):
         if action not in ("start","submit","approve","reject","fail","retry","cancel","skip","rework"):raise ValueError("Unknown action")
         result=short(result,"Result/reason",4000,required=action in ("submit","reject","fail","cancel","skip","rework"))
         artifact=short(artifact,"Artifact reference",500,required=False)
@@ -365,6 +451,8 @@ class Store:
         all_tasks=conn.execute("SELECT * FROM tasks WHERE run_id=?",(task["run_id"],)).fetchall()
         is_ready,blockers=self.readiness(task,all_tasks)
         spec=json.loads(task["spec"]);old=task["status"];new=None;attempt=task["attempt"]
+        if (spec.get("adaptive") or conn.execute("SELECT 1 FROM adaptive_routes WHERE run_id=?",(task["run_id"],)).fetchone()) and authority!="adaptive-provider":
+            raise ValueError("Adaptive tasks require route controls and checked provider adoption")
         new_result=task["result"];new_artifact=task["artifact"];quality=task["quality_verdict"]
         if (spec.get("assignment") or expected_attempt is not None) and (type(expected_attempt) is not int or expected_attempt!=attempt):raise ValueError("Task attempt changed; refresh the current task before updating")
         if verdict and (action!="submit" or not spec.get("quality_gate")):raise ValueError("Verdict applies only to a quality-gate report")
@@ -490,4 +578,4 @@ class Store:
             local_jobs=[public_local_job(r) for r in conn.execute("SELECT j.*,a.created_at adopted_at FROM local_jobs j LEFT JOIN local_adoptions a ON a.job_id=j.id ORDER BY j.created_at DESC,j.id LIMIT 200")]
             conn.rollback()
         return {"workspace":settings,"builtin_roles":workspace.BUILTIN_ROLES,"agent_sources":agent_sources,"workspace_agents":workspace_agents,"execution_jobs":jobs,"local_jobs":local_jobs,"provider_jobs":provider_jobs,"worktree_bindings":worktree_bindings,"dynamic_agents":dynamic_agents,"handoffs":handoffs,"agents":agents,"projects":projects,"workflows":workflows,"runs":runs,"events":events,
-                "mode":"manual","usage":None,"version":"0.1.0-alpha.29"}
+                "mode":"manual","usage":None,"version":__version__.replace("a","-alpha.",1)}

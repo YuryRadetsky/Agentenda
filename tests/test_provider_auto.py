@@ -21,6 +21,14 @@ class ProviderAutoTests(unittest.TestCase):
     def status(self):return next(r['provider_auto'] for r in self.s.state()['runs'] if r['id']==self.rid)
     def fake_finish(self,jid,success=True):
         j=self.q.claim();self.assertEqual(j['id'],jid);self.q.finish(jid,j['fence'],{'draft':'Synthetic draft','usage':{'input_tokens':2,'output_tokens':3}} if success else None,'Synthetic failure');return j
+    def test_same_automatic_grant_confirmation_is_idempotent(self):
+        report=self.a.preview(self.rid,2,30)
+        first=self.a.start(self.rid,2,30,report['fingerprint'])
+        self.assertEqual(first,self.a.start(self.rid,2,30,report['fingerprint']))
+        with self.assertRaises(ValueError):self.a.start(self.rid,2,30,'different')
+        with self.assertRaises(ValueError):self.a.start(self.rid,3,30,report['fingerprint'])
+        self.assertEqual(len(first['jobs']),0)
+
     def test_once_approved_budget_and_owner_review(self):
         report=self.a.preview(self.rid,2,30);self.assertIsNone(self.a.tick());self.assertIsNone(self.q.claim());self.assertRaises(ValueError,self.a.start,self.rid,2,30,'bad');self.a.start(self.rid,2,30,report['fingerprint'])
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:rs=list(pool.map(lambda _:self.a.tick(),range(4)))
@@ -68,3 +76,28 @@ class ProviderAutoTests(unittest.TestCase):
         self.assertIsNone(self.q.claim()) # queued verification is no longer authorized by readiness
         self.assertIsNone(self.a.tick());self.assertEqual(self.status()['state'],'paused')
         self.assertEqual(self.task('accept')['status'],'pending')
+
+    def test_light_model_bound_to_grant_and_queue(self):
+        from unittest.mock import patch
+        fields=dict(project_id=self.virtual,goal='Переведи подписи кнопок на английский',
+                    kind='design',provider='codex',constraints='')
+        rid=create(self.s,preview(self.s,**fields)['fingerprint'],**fields)['run_id']
+        with patch('agentdesk.model_routing.available',return_value=True):
+            grant=self.a.preview(rid,2,30)
+            self.assertEqual([x['model'] for x in grant['manifest']['tasks']],
+                             ['gpt-6-luna','gpt-6-luna','inherit','inherit'])
+            self.a.start(rid,2,30,grant['fingerprint'])
+            job=self.q.detail(self.a.tick())
+            self.assertEqual(job['manifest']['args'][-3:-1],['--model','gpt-6-luna'])
+            self.assertEqual(self.q.claim()['model'],'gpt-6-luna')
+
+    def test_preserve_strong_or_explicit_model(self):
+        from unittest.mock import patch
+        from agentdesk.model_routing import select_model
+        with patch('agentdesk.model_routing.available',return_value=True):
+            for provider,model,key,brief in [('codex','inherit','review','Translate text'),
+                ('codex','inherit','produce','Summarize security risks'),
+                ('codex','pinned','plan','Translate text'),('claude','inherit','plan','Translate text')]:
+                self.assertEqual(select_model(provider,model,key,{},brief),model)
+        with patch('agentdesk.model_routing.available',return_value=False):
+            self.assertEqual(select_model('codex','inherit','plan',{},'Translate text'),'inherit')

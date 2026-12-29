@@ -8,6 +8,7 @@ unknown provider outcome. All attempts have separate durable receipts.
 """
 from __future__ import annotations
 
+import json
 import os
 import time
 
@@ -21,6 +22,132 @@ from .safe_io import read_object
 def paths(storage, jid):
     _, folder, _ = worktrees.load(storage, jid)
     return folder / 'route.json', folder / 'route.claim'
+
+
+def route_for(storage, jid):
+    """Associate every candidate with its one durable automatic grant."""
+    path, claim = paths(storage, jid)
+    parent = read_object(path.with_name('route.parent.json'), 4096, optional=True)
+    if parent is not None:
+        route_id = parent.get('route_id')
+        if not isinstance(route_id, str) or not worktrees.JOB.fullmatch(route_id) or route_id == jid:
+            raise ValueError('Invalid parent route identity')
+        root, root_claim = paths(storage, route_id)
+        if not root_claim.exists(): raise ValueError('Parent route approval missing')
+        return route_id
+    return jid if path.exists() or claim.exists() else None
+
+
+def require_manual_evidence_action(storage, jid):
+    route_id = route_for(storage, jid)
+    if route_id is None: return
+    state = status(storage, route_id)
+    if state['status'] in ('starting', 'running', 'interrupted_unknown', 'cancelled'):
+        raise ValueError('Automatic route owns this candidate; inspect saved receipts before any new action')
+    if state.get('current_job_id') != jid:
+        raise ValueError('Previous route candidate cannot initiate new evidence requests')
+
+
+def require_adoption(storage, jid, sha, allow_unverified):
+    route_id = route_for(storage, jid)
+    if route_id is None: return
+    state = status(storage, route_id)
+    if state['status'] == 'awaiting_owner' and state.get('final_job_id') == jid and state.get('final_patch_sha256') == sha:
+        return
+    # A stopped, known result needs a separate explicit risk acknowledgement;
+    # an active, cancelled, superseded or unknown attempt is never adoptable.
+    if state['status'] == 'needs_attention' and state.get('current_job_id') == jid and allow_unverified:
+        return
+    raise ValueError('Automatic route candidate is not ready for owner acceptance')
+
+
+def submission(jid, brief, timeout, max_edits, expected):
+    return worktrees.digest({'id': jid, 'brief': brief, 'timeout': timeout,
+                             'max_edits': max_edits, 'expected': expected})
+
+
+def same_submission(storage, jid, brief, timeout, max_edits, expected):
+    """Return the existing receipt for exactly the same owner confirmation.
+
+    This is also the fence when the first server died between durable claim
+    and starting its worker; an existing claim can never launch a new worker.
+    """
+    path, claim = paths(storage, jid)
+    if not claim.exists() and not path.exists():
+        return None
+    if claim.exists() and claim.stat().st_size:
+        granted = read_object(claim, 4096)
+        if granted.get('fingerprint') != expected or granted.get('submission') != submission(jid, brief, timeout, max_edits, expected):
+            raise ValueError('A different route was already approved; no restart')
+    else:
+        state = read_object(path, optional=True)
+        if not state or state.get('fingerprint') != expected:
+            raise ValueError('Existing approval cannot be identified; inspect saved receipts')
+    return status(storage, jid)
+
+
+def authorize(store, storage, jid, brief, timeout, max_edits, expected, discovery=discover):
+    """Exclusive durable approval before acknowledging a launch request.
+
+    Return the private grant only to the caller that claimed it. The full plan
+    is kept separately from the public status receipt, not the event journal.
+    A crash at any point after the claim results in an unknown outcome rather
+    than automatic replay. Budget is reserved before each provider dispatch.
+    """
+    if same_submission(storage, jid, brief, timeout, max_edits, expected) is not None:
+        return None
+    try:
+        context = context_for(store, jid, 'prepared')
+        plan = preview(storage, jid, brief, timeout, max_edits, discovery, context)
+    except (ValueError, OSError):
+        if same_submission(storage, jid, brief, timeout, max_edits, expected) is not None:
+            return None
+        raise
+    if plan['fingerprint'] != expected:
+        raise ValueError('Route plan changed; approve it again')
+    path, claim = paths(storage, jid)
+    grant = {'fingerprint': expected, 'submission': submission(jid, brief, timeout, max_edits, expected)}
+    try:
+        fd = os.open(claim, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    except FileExistsError:
+        # A concurrent identical confirmation must not start a second worker.
+        # A partially written claim is unknown, which also forbids dispatch.
+        try: same_submission(storage, jid, brief, timeout, max_edits, expected)
+        except (ValueError, OSError): raise ValueError('Route already claimed; inspect saved receipts') from None
+        return None
+    with os.fdopen(fd, 'w') as stream:
+        json.dump(grant, stream); stream.flush(); os.fsync(stream.fileno())
+    approved = plan['manifest']
+    state = {'route_id': jid, 'fingerprint': expected, 'status': 'starting',
+             'stage': 'editing', 'attempts': [], 'current_job_id': jid,
+             'max_model_calls': approved['max_model_calls'], 'reserved_model_calls': 0,
+             'expires_at': time.time() + approved['timeout_seconds'],
+             'started_at': time.time(), 'automatic_adoption': False}
+    # Keep full authorization private. The status/graph contain only the
+    # fingerprint and bounded evidence, never the source prompt or raw logs.
+    tests.save(path.with_name('route.approval.json'), plan)
+    tests.save(path, state)
+    return plan, context, state
+
+
+def cancel_requested(storage, jid):
+    return paths(storage, jid)[0].with_name('route.cancel.requested').exists()
+
+
+def cancel(storage, jid):
+    state = status(storage, jid)
+    if state['status'] in ('starting', 'running', 'interrupted_unknown'):
+        path = paths(storage, jid)[0].with_name('route.cancel.requested')
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+        except FileExistsError: pass
+        else:
+            with os.fdopen(fd, 'w') as stream:
+                json.dump({'at':time.time()}, stream); stream.flush(); os.fsync(stream.fileno())
+        return state | {'cancel_requested': True}
+    if state['status'] == 'not_started':
+        raise ValueError('No matching approved route')
+    return state
 
 
 def protected_harness(files):
@@ -40,6 +167,8 @@ def preview(storage, jid, brief, timeout, max_edits, discovery=discover, context
     path, claim = paths(storage, jid)
     if path.exists() or claim.exists():
         raise ValueError('This route has already been attempted; no restart')
+    if path.with_name('web-editor.approval.json').exists():
+        raise ValueError('A manual editor approval already exists; inspect saved receipts')
     record, _, _ = worktrees.load(storage, jid)
     baseline = record['plan']
     if worktrees.preview(baseline['manifest']['repository'])['fingerprint'] != baseline['fingerprint']:
@@ -68,10 +197,11 @@ def status(storage, jid):
     state = read_object(path, optional=True)
     if state is None:
         return {'status': 'interrupted_unknown' if claim.exists() else 'not_started',
-                'route_id': jid, 'attempts': []}
+                'route_id': jid, 'attempts': [], 'cancel_requested': cancel_requested(storage, jid)}
     if state.get('route_id') != jid:
         raise ValueError('Route receipt identity mismatch')
-    if state['status'] == 'running' and time.time() >= state['expires_at']:
+    state['cancel_requested'] = cancel_requested(storage, jid)
+    if state['status'] in ('starting', 'running') and time.time() >= state['expires_at']:
         state.update(status='interrupted_unknown', error='Route deadline exceeded; inspect individual receipts')
     if state['status'] == 'awaiting_owner':
         try:
@@ -99,30 +229,29 @@ def context_for(store, jid, expected_status):
 
 
 def execute(store, storage, jid, brief, timeout, max_edits, expected,
-            discovery=discover, stop_event=None, on_attempt=lambda jid: None):
-    context = context_for(store, jid, 'prepared')
-    plan = preview(storage, jid, brief, timeout, max_edits, discovery, context)
-    if plan['fingerprint'] != expected:
-        raise ValueError('Route plan changed; approve it again')
+            discovery=discover, stop_event=None, on_attempt=lambda jid: None, *, launch=None):
+    if launch is None:
+        launch = authorize(store, storage, jid, brief, timeout, max_edits, expected, discovery)
+        if launch is None:
+            return status(storage, jid)
+    plan, context, state = launch
     approved = plan['manifest']
     record, _, _ = worktrees.load(storage, jid)
     source = record['plan']['manifest']['repository']
     initial_context = worktrees.digest(context)
     provider = approved['editor']['manifest']['identity']
     path, claim = paths(storage, jid)
-    try:
-        fd = os.open(claim, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        os.close(fd)
-    except FileExistsError:
-        raise ValueError('Route already claimed; no restart') from None
-    state = {'route_id': jid, 'fingerprint': expected, 'status': 'running',
-             'stage': 'editing', 'attempts': [], 'current_job_id': jid,
-             'max_model_calls': approved['max_model_calls'], 'reserved_model_calls': 0,
-             'expires_at': time.time() + approved['timeout_seconds'],
-             'started_at': time.time(), 'automatic_adoption': False}
+    # The caller that exclusively reserved the approval is the only worker
+    # permitted to consume it. Check the persisted grant and status again.
+    saved = read_object(path.with_name('route.approval.json'), worktrees.MAX_GIT_OUTPUT)
+    receipt = read_object(path)
+    if (plan != saved or worktrees.digest(approved) != expected or
+            receipt != state or state['status'] != 'starting'):
+        raise ValueError('Durable authorization changed; no retry')
+    state['status'] = 'running'
     def save(): tests.save(path, state)
     def guard():
-        if stop_event is not None and stop_event.is_set():
+        if cancel_requested(storage, jid) or stop_event is not None and stop_event.is_set():
             raise InterruptedError('Cancelled')
         if time.time() >= state['expires_at']:
             raise ValueError('Route deadline exceeded')
@@ -148,13 +277,13 @@ def execute(store, storage, jid, brief, timeout, max_edits, expected,
             context = context_for(store, current_id, 'prepared')
             if worktrees.digest(context) != initial_context:
                 raise ValueError('Workflow assignment changed')
-            edit = runner.preview_run(storage, current_id, next_brief, timeout, discovery, context)
+            edit = runner.preview_run(storage, current_id, next_brief, timeout, discovery, context, route_id=jid)
             if edit['manifest']['identity'] != provider or edit['manifest']['snapshot'] != approved['snapshot_fingerprint']:
                 raise ValueError('Editor scope changed')
             if index == 0 and edit['fingerprint'] != approved['editor']['fingerprint']:
                 raise ValueError('Initial editor plan changed')
             state['current_job_id'] = current_id
-            attempt = {'job_id': current_id, 'number': index + 1, 'edit_status': 'running', 'checks': []}
+            attempt = {'job_id': current_id, 'number': index + 1, 'edit_status': 'running', 'model': context['model'] if context else 'inherit', 'checks': []}
             state['attempts'].append(attempt)
             state['stage'] = 'editing' if index == 0 else 'repairing'
             save()
@@ -164,9 +293,11 @@ def execute(store, storage, jid, brief, timeout, max_edits, expected,
                     raise ValueError('Workflow context changed at launch')
             try:
                 reserve()
+                def edit_current():
+                    if cancel_requested(storage, jid): return False
+                    return bindings.current(store, current_id) if context else True
                 result = runner.execute(storage, current_id, next_brief, edit['fingerprint'],
-                                        timeout, discovery, stop_event, context,
-                                        (lambda: bindings.current(store, current_id)) if context else None)
+                                        timeout, discovery, stop_event, context, edit_current, route_id=jid)
             except (ValueError, OSError):
                 if context: bindings.finish(store, current_id, 'failed')
                 raise
@@ -212,11 +343,12 @@ def execute(store, storage, jid, brief, timeout, max_edits, expected,
                 state['reserved_model_calls'] -= 1
             attempt['checks'] = receipt['steps']
             attempt['review_requested'] = receipt['review_requested']
+            if receipt['review_requested']: attempt['review_model'] = 'inherit'
             if receipt['review_requested']:
                 try: attempt['review_usage'] = usage(reviewer.status(storage, current_id, sha).get('usage'))
                 except (ValueError, OSError): attempt['review_usage'] = {}
             save()
-            if receipt['status'] == 'cancelled' or stop_event is not None and stop_event.is_set():
+            if receipt['status'] == 'cancelled' or cancel_requested(storage, jid) or stop_event is not None and stop_event.is_set():
                 raise InterruptedError('Cancelled')
             if receipt['status'] == 'completed':
                 state.update(status='awaiting_owner', stage='review', final_job_id=current_id,
@@ -248,6 +380,7 @@ def execute(store, storage, jid, brief, timeout, max_edits, expected,
             else:
                 new = worktrees.prepare(source, approved['snapshot_fingerprint'], storage)
             current_id = new['id']
+            tests.save(paths(storage, current_id)[0].with_name('route.parent.json'), {'route_id': jid})
             state['current_job_id'] = current_id
             save()
     except InterruptedError:

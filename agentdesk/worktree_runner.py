@@ -8,10 +8,14 @@ from .handoff import CREDENTIAL
 from .worktrees import digest,load,git,inspect
 
 
-def preview_run(storage,jid,brief,timeout=300,discovery=discover,context=None):
+def preview_run(storage,jid,brief,timeout=300,discovery=discover,context=None,*,route_id=None):
     if not isinstance(brief,str) or not brief.strip() or len(brief.encode())>8000 or CREDENTIAL.search(brief):raise ValueError('Enter an explicit task without credentials (maximum 8000 bytes)')
     if type(timeout) is not int or timeout not in (120,300,600):raise ValueError('Choose a bounded time limit')
     record,job,work=load(storage,jid);base=record['plan']['manifest']['commit']
+    from . import worktree_route
+    owner=worktree_route.route_for(storage,jid)
+    if owner!=route_id or owner is not None and worktree_route.status(storage,owner)['status'] not in ('starting','running'):
+        raise ValueError('Automatic route owns this candidate; no separate editor request')
     if (job/'execution.json').exists() or (job/'execution.claim').exists():raise ValueError('This worktree already has an execution; no automatic retry')
     if git(work,'rev-parse','HEAD').decode().strip()!=base or git(work,'status','--porcelain=v1','--untracked-files=all','--ignored'):
         raise ValueError('Workspace changed; prepare a new clean snapshot before execution')
@@ -120,12 +124,12 @@ def progress_from(raw):
     return counts
 
 
-def execute(storage,jid,brief,expected,timeout=300,discovery=discover,stop_event=None,context=None,guard=None):
-    plan=preview_run(storage,jid,brief,timeout,discovery,context);m=plan['manifest']
+def execute(storage,jid,brief,expected,timeout=300,discovery=discover,stop_event=None,context=None,guard=None,*,route_id=None):
+    plan=preview_run(storage,jid,brief,timeout,discovery,context,route_id=route_id);m=plan['manifest']
     if expected!=plan['fingerprint']:raise ValueError('Execution plan changed; review it before approving')
     record,job,work=load(storage,jid)
     if binary_identity(m['identity']['path'])!=m['identity']:raise ValueError('Provider executable changed since preview')
-    state={'status':'running','plan_fingerprint':expected,'started_at':time.time(),'heartbeat':time.time(),'verified':False,'merged':False,'progress':progress_from(b'')}
+    state={'status':'running','plan_fingerprint':expected,'started_at':time.time(),'heartbeat':time.time(),'verified':False,'merged':False,'requested_model':context['model'] if context else 'inherit','progress':progress_from(b'')}
     # Exclusive durable claim; even a crashed attempt must not be retried.
     try:
         fd=os.open(job/'execution.claim',os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600);os.close(fd)

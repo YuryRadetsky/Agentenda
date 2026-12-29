@@ -31,13 +31,21 @@ Do not insert actual project secrets, sign-in state or private paths into fixtur
 
 ## Offline macOS package
 
-Use a Python 3.11+ interpreter with setuptools >=77 and wheel installed. Build from the reviewed committed tree, not the dirty working directory:
+Use Python 3.11+ with pip, setuptools >=77 and wheel installed. Review the inputs in `release/sources.txt`, including new modules, tests and instructions. The default uses the committed tree at HEAD.
 
 ```sh
 python3.11 scripts/build_release.py
 ```
 
-The builder archives the approved source tree, creates a wheel without fetching runtime packages, validates assets and license notices, and produces an installer ZIP with a SHA-256 manifest. The installer is unsigned and has no external package fetch during normal installation. Never imply a checksum is a publisher signature. See [Quick Start](../release/QUICK_START.md).
+For a preview before committing, or to rebuild from the extracted source ZIP, run in the source directory with a fresh output directory.
+
+```sh
+python3.11 scripts/build_release.py --workspace --output dist/preview
+```
+
+Workspace mode reads only the listed files and leaves Git metadata untouched. It rejects symlinked inputs and populated pilot CSVs. Keep personal notes and local data out of the reviewed source list. A new runtime with different bytes requires an increased version in both pyproject.toml and agentdesk/__init__.py.
+
+The builder checks package files, licenses and SHA-256, installs the ZIP under a disposable HOME and verifies the installed command, adaptive imports, local HTTP route/assets, SQLite, persistent graph and demo persistence without contacting providers. Run the tests above on the clean source copy. Repeat builds with the same Python, setuptools and wheel versions for byte comparisons. The separate source ZIP includes tests and development instructions. The macOS ZIP is unsigned. A checksum alone cannot verify publisher identity. See [Quick Start](../release/QUICK_START.md).
 
 ## Technical references
 

@@ -62,6 +62,7 @@ class Execution:
             raise ValueError("Unknown simulation role or scenario")
         with self.store.connection(True) as conn:
             task, epoch = self.store._active_epoch(conn, task_id)
+            if json.loads(task["spec"]).get("adaptive") or conn.execute("SELECT 1 FROM adaptive_routes WHERE run_id=?",(task["run_id"],)).fetchone():raise ValueError("Use the approved adaptive route controls")
             from .provider_execution import active_for
             if active_for(conn,task_id):raise ValueError("Task already has an active provider plan")
             project = conn.execute("SELECT p.path FROM runs r JOIN projects p ON p.id=r.project_id WHERE r.id=?", (task["run_id"],)).fetchone()
@@ -196,6 +197,6 @@ class Simulator:
                     self.execution.simulate(job,self.stop_event)
                 else:self.stop_event.wait(0.25)
             except Exception:
-                logging.exception("Synthetic worker iteration failed")
+                logging.warning("Synthetic worker iteration failed; lease will expire")
                 # A database failure leaves an expiring lease. No unbounded tight loop.
                 self.stop_event.wait(1)

@@ -97,7 +97,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200,text,"text/html; charset=utf-8")
         elif self.path=="/worktrees":
             self.send(200,(STATIC/"worktrees.html").read_text().replace("__CSRF_TOKEN__",self.server.token),"text/html; charset=utf-8")
-        elif self.path in ("/app.css","/navigation.css","/app.js","/worktrees.css","/worktrees.js","/managed.css","/i18n.js","/i18n-en.js"):
+        elif self.path=="/adaptive":
+            self.send(200,(STATIC/"adaptive.html").read_text().replace("__CSRF_TOKEN__",self.server.token),"text/html; charset=utf-8")
+        elif self.path in ("/app.css","/navigation.css","/app.js","/worktrees.css","/worktrees.js","/managed.css","/i18n.js","/i18n-en.js","/adaptive.js","/adaptive.css"):
             path=STATIC/self.path[1:]
             self.send(200,path.read_bytes(),"text/css; charset=utf-8" if path.suffix==".css" else "text/javascript; charset=utf-8")
         elif self.path=="/api/state":self.send(200,{**self.server.store.state(),"project_discovery":self.server.discovery.snapshot()})
@@ -155,12 +157,26 @@ class Handler(BaseHTTPRequestHandler):
                 result=apply(self.server.store,**body)
             elif self.path=="/api/live/label" and set(body)=={"agent_id","turn_id","title"}:
                 result=self.server.store.label_turn(**body)
+            elif self.path=="/api/history/graph" and set(body)=={"run_id"}:
+                from .history import run_graph
+                result=run_graph(self.server.store,body['run_id'],self.server.worktree_web.storage,active_route=getattr(self.server.worktree_web,'route_active',None))
+            elif self.path.startswith('/api/adaptive/'):
+                from . import adaptive
+                route=self.path.removeprefix('/api/adaptive/')
+                store=self.server.store
+                if route=='preview' and set(body)=={'project_id','task','budget','request_id'}:result=adaptive.web_preview(store,**body)
+                elif route=='confirm' and set(body)=={'plan','approval'}:result=adaptive.confirm_web(store,**body)
+                elif route=='status' and set(body)=={'run_id'}:result=adaptive.route_status(store,body['run_id'])
+                elif route=='cancel' and set(body)=={'run_id'}:result=adaptive.cancel_route(store,body['run_id'])
+                elif route=='list' and not body:result=adaptive.list_routes(store)
+                else:raise ValueError('Invalid adaptive route request')
             elif self.path=="/api/history" and not body:
                 from .history import snapshot
                 result=snapshot(self.server.store,self.server.worktree_web.storage)
             elif self.path=="/api/managed-live" and not body:
                 from .managed_live import snapshot
-                result=snapshot(self.server.store,self.server.worktree_web.storage)
+                result=snapshot(self.server.store,self.server.worktree_web.storage,
+                                active_route=getattr(self.server.worktree_web,'route_active',None))
             elif self.path=="/api/live" and not body:
                 result=self.server.store.live_snapshot()
                 result["system"]=self.server.system_monitor.snapshot()

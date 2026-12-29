@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agentenda"
-version = "0.1.0a29"
+version = "0.1.0a31"
 description = "Your AI agents. One workspace."
 authors = [{ name = "Yury Radetsky" }]
 requires-python = ">=3.11"

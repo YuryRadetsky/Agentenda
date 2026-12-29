@@ -15,6 +15,8 @@ from .worktree_runner import status as execution_status
 
 def preview(store,storage,jid,sha,note,allow_unverified):
     if not isinstance(note,str) or not note.strip() or len(note)>1200 or CREDENTIAL.search(note) or type(allow_unverified) is not bool:raise ValueError('Provide an explicit review note without credentials')
+    from . import worktree_route
+    worktree_route.require_adoption(storage,jid,sha,allow_unverified)
     record,job,_=load(storage,jid)
     if (job/'apply.claim').exists():raise ValueError('An application attempt already exists; no automatic retry')
     if execution_status(storage,jid)['status']!='review_required':raise ValueError('Only a completed implementation can be applied')
@@ -29,7 +31,7 @@ def preview(store,storage,jid,sha,note,allow_unverified):
         evidence=worktree_tests.status(storage,jid,sha,test['id'])
         tests.append({'kind':test['id'],'status':evidence['status'],'verified':evidence.get('verified',False),'exit_code':evidence.get('exit_code')})
     reviewer=worktree_reviewer.status(storage,jid,sha)['status']
-    passed=any(t['status']=='passed' and t['verified'] and t['exit_code']==0 for t in tests)
+    passed=bool(tests) and all(t['status']=='passed' and t['verified'] and t['exit_code']==0 for t in tests)
     has_failed=any(t['status'] in ('failed','failed_to_verify','stale','interrupted_unknown') for t in tests)
     if (not passed or has_failed or reviewer!='reviewed') and not allow_unverified:raise ValueError('Review/test evidence is incomplete or failing; explicitly acknowledge the remaining risk')
     m={'id':jid,'patch_sha256':sha,'base':report['base'],'source':record['plan']['manifest']['repository'],

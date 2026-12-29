@@ -113,6 +113,7 @@ class LocalExecution:
         return public(job,True)
     def eligible(self,conn,task_id,role):
         task,epoch=self.store._active_epoch(conn,task_id);spec=json.loads(task['spec'])
+        if spec.get('adaptive') or conn.execute('SELECT 1 FROM adaptive_routes WHERE run_id=?',(task['run_id'],)).fetchone():raise ValueError('Use the approved adaptive route controls')
         project=conn.execute('SELECT p.path FROM runs r JOIN projects p ON p.id=r.project_id WHERE r.id=?',(task['run_id'],)).fetchone()
         if project['path'] is not None:raise ValueError('Local text execution currently supports virtual projects only')
         if role in ('owner','main-session') or role not in spec['roles']:raise ValueError('Choose the assigned specialist')

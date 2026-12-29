@@ -2,7 +2,8 @@
 
 Workflow events are durable. Receipt timestamps describe when a record was
 written; external monitor records are explicitly observations, not proof of
-execution or completion. No prompts, reports, diffs, paths or usage are returned.
+execution or completion. No prompts, reports, diffs or private paths are returned. The run graph
+contains only bounded usage counters, status and verification metadata.
 """
 from datetime import datetime, timezone
 import re
@@ -137,3 +138,91 @@ def snapshot(store,storage=None,*,clock=time.time, external=None):
     # Sort normalized UTC times, never rely on SQL insertion order alone.
     rows.sort(key=lambda e:(e['at'],e['id'].split(':')[0],int(e['id'].split(':')[1]) if e['id'].startswith(('event:','hook:')) else 0,e['id']),reverse=True)
     return {'events':rows[:LIMIT],'truncated':limited or len(rows)>LIMIT,'limit':LIMIT,'missing_sources':missing,'checked_at':stamp(now),'hook_history_limit':5000}
+
+
+def run_graph(store, run_id, storage=None, *, clock=time.time, active_route=None):
+    """Metadata for a single run, independent of Live and the recent event window."""
+    if not isinstance(run_id,str) or not re.fullmatch('[a-f0-9]{16}',run_id):
+        raise ValueError('Invalid run ID')
+    with store.connection() as conn:
+        conn.execute('BEGIN')
+        run=conn.execute('''SELECT r.title,p.name FROM runs r JOIN projects p ON p.id=r.project_id
+                            WHERE r.id=?''',(run_id,)).fetchone()
+        if not run:
+            raise ValueError('Unknown run')
+        now=clock()
+        jobs,_=managed_live._text_jobs(conn,now,run_id=run_id)
+        starts={e['jid']:e['at'] for e in conn.execute('''SELECT json_extract(detail,'$.job_id') jid, at
+                    FROM events WHERE run_id=? AND action IN ('provider_running','local_execution_running')''',(run_id,))}
+        for job in jobs:
+            # A preview or pre-dispatch cancellation is not a request. Count a
+            # running/finished call with incomplete metrics as possible usage,
+            # even if a legacy database lacks a start event.
+            job['model_call']=(job['id'] in starts or bool(job['tokens']) or
+                               job['execution_status'] in ('running','succeeded','failed'))
+        code,routes=managed_live.worktree_graph(conn,run_id,storage,now,active_route)
+        jobs.extend(code)
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='adaptive_routes'").fetchone():
+            route=conn.execute('SELECT state,budget,reserved,deadline FROM adaptive_routes WHERE run_id=?',(run_id,)).fetchone()
+            if route:
+                state=route['state']
+                if state=='active':
+                    if any(j['status']=='interrupted_unknown' for j in jobs if j['kind']=='provider'):state='interrupted_unknown'
+                    elif route['deadline']<=now:state='interrupted_unknown' if any(j['status']=='running' for j in jobs if j['kind']=='provider') else 'expired'
+                routes.append(dict(kind='adaptive',route_id=run_id,status=state,reserved=route['reserved'],limit=route['budget'],deadline=route['deadline']))
+        task_count=conn.execute('SELECT count(*) FROM tasks WHERE run_id=?',(run_id,)).fetchone()[0]
+        owner_accepts=conn.execute("SELECT status FROM tasks WHERE run_id=? AND step_key='accept'",(run_id,)).fetchall()
+    # SQLite timestamps are coarse for older rows. Python's stable sort keeps
+    # the rowid ordering supplied by each projector for equal timestamps.
+    jobs.sort(key=lambda j:(j['ordinal'],j['epoch'],j['created_at']))
+    by_id={j['id']:j for j in jobs}
+    candidates={}
+    for job in jobs:
+        parent=by_id.get(job['escalated_from'])
+        if not parent or parent['id']==job['id'] or parent['task_id']!=job['task_id']:
+            job['escalated_from']=None
+        # A failed transport cannot supersede a previously checked answer.
+        # Independent reviews are drafts about a candidate, not implementations.
+        if job['execution_status']=='succeeded' and job['stage']!='reviewer':
+            candidates[job['task_id']]=job
+    finals=list(candidates.values())
+    for job in jobs:
+        job['final']=candidates.get(job['task_id']) is job
+    for route in routes:
+        jid=route.get('final_job_id')
+        phase={'starting':'queued','active':'running','running':'running','cancelling':'running',
+               'awaiting_owner':'awaiting_owner','accepted':'accepted','cancelled':'cancelled',
+               'interrupted_unknown':'interrupted_unknown','needs_attention':'stopped','expired':'stopped','stopped':'stopped'}.get(route['status'],'interrupted_unknown')
+        if route['kind']=='adaptive' and route['status']=='active':
+            states={j['status'] for j in jobs if j['kind']=='provider'}
+            phase='running' if states & {'running','cancelling'} else 'queued' if not states or 'starting' in states else 'checking'
+        if route['kind']=='worktree' and route['status']=='running' and route.get('stage') in ('checking','review'):
+            phase='checking'
+        if jid in by_id and by_id[jid]['kind']=='worktree':
+            node=by_id[jid]
+            route['adoption_status']=node['adoption_status']
+            route['owner_recorded']=node['owner_recorded']
+            if (phase=='awaiting_owner' and node['task_accepted'] and
+                    (not owner_accepts or all(t['status']=='done' for t in owner_accepts))):
+                phase='accepted'
+        route['phase']=phase
+    checked=[job['checks'] for job in finals if job['checks']]
+    calls=[j for j in jobs if j['model_call']]
+    unknown_dispatches=sum(bool(j.get('unknown_dispatch')) for j in jobs)
+    summary={'attempts':len(calls),'unconfirmed_dispatches':unknown_dispatches,'checked_tasks':len(checked),'tasks':len({j['task_id'] for j in jobs}),
+             'workflow_tasks':task_count,'checks_unknown':sum(j.get('checks_unknown',0) for j in finals),'checks_passed':sum(sum(c) for c in checked) if checked else None,
+             'checks_total':sum(map(len,checked)) if checked else None}
+    # Use reported input + output as the comparison basis. Codex cache
+    # is contained in input; Claude read/create cache counters may be separate.
+    # Never normalize undocumented billing semantics or impute zero.
+    complete=[j for j in calls if {'input_tokens','output_tokens'}<=j['tokens'].keys()]
+    counts=[j['tokens'][field] for j in calls for field in ('input_tokens','output_tokens') if field in j['tokens']]
+    summary.update(reported_attempts=len(complete),reported_tokens=sum(counts) if counts else None,
+                   total_tokens=sum(counts) if complete and len(complete)==len(calls) and not unknown_dispatches else None,
+                   token_basis='reported_input_plus_output',
+                   cache_counters={k:{'reported':sum(j['tokens'][k] for j in calls if k in j['tokens']),
+                                      'reported_attempts':sum(k in j['tokens'] for j in calls)}
+                                   for k in ('cached_input_tokens','cache_read_input_tokens','cache_creation_input_tokens')
+                                   if any(k in j['tokens'] for j in calls)})
+    return {'run_id':run_id,'title':managed_live._label(run['title'],'Agentenda'),
+            'project_name':managed_live._label(run['name'],'Agentenda'),'jobs':jobs,'routes':routes,'summary':summary}

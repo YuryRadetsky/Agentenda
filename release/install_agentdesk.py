@@ -75,7 +75,21 @@ def verify_runtime(python,version):
     env={**os.environ,'PYTHONNOUSERSITE':'1','PYTHONUTF8':'1'}
     result=subprocess.run([str(python),'-I','-m','agentenda','--version'],cwd=python.parent,env=env,capture_output=True,text=True,timeout=15,check=True)
     if result.stdout.strip()!=f'Agentenda {version}':raise ValueError('Installed runtime version does not match the release.')
-    code='from pathlib import Path; import agentenda,agentdesk,sqlite3; assert agentenda.__version__==agentdesk.__version__; p=Path(agentdesk.__file__).parent/"static"; assert all((p/n).is_file() for n in ("index.html","app.js","app.css","navigation.css","managed.css","worktrees.html","worktrees.js","worktrees.css","i18n-en.js","i18n.js")); assert sqlite3.connect(":memory:").execute("select json_extract(\'{}\',\'$.x\')").fetchone()==(None,)'
+    code="""
+from pathlib import Path
+import sqlite3
+import agentenda, agentdesk
+import agentdesk.adaptive, agentdesk.benchmark, agentdesk.model_routing, agentdesk.managed_live
+assert agentenda.__version__==agentdesk.__version__
+static=Path(agentdesk.__file__).parent/'static'
+assert all((static/name).is_file() for name in (
+    'index.html','app.js','app.css','navigation.css','managed.css',
+    'worktrees.html','worktrees.js','worktrees.css','i18n-en.js','i18n.js'))
+assert '/app.js' in (static/'index.html').read_text(encoding='utf-8')
+graph=(static/'app.js').read_text(encoding='utf-8')
+assert '#graph' in graph and 'adaptiveChart' in graph
+assert sqlite3.connect(':memory:').execute("select json_extract('{}','$.x')").fetchone()==(None,)
+"""
     subprocess.run([str(python),'-I','-c',code],cwd=python.parent,env=env,check=True,timeout=15)
 
 

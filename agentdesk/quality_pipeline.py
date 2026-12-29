@@ -7,6 +7,7 @@ Nothing applies a patch, approves a workflow gate, retries or publishes.
 from __future__ import annotations
 
 import os
+import json
 import re
 import time
 
@@ -23,6 +24,35 @@ def paths(storage, jid, sha):
         raise ValueError("Invalid quality pipeline patch identity")
     _, job, _ = load(storage, jid)
     return job / ("quality-" + sha + ".json"), job / ("quality-" + sha + ".claim")
+
+
+def cancel_path(storage, jid, sha):
+    path, _ = paths(storage, jid, sha)
+    return path.with_suffix('.cancel.requested')
+
+
+def cancel_requested(storage, jid, sha):
+    path = cancel_path(storage, jid, sha)
+    return path.exists() or path.is_symlink()
+
+
+def cancel(storage, jid, sha, *, approved=False):
+    """Record intent even when the approving controller is gone.
+
+    This marker fences the next paid review as well as running local children.
+    It does not claim that a disconnected worker has already stopped.
+    """
+    result = status(storage, jid, sha)
+    if result['status'] == 'not_started' and not approved:
+        raise ValueError('No matching approved quality pipeline')
+    if result['status'] in ('not_started', 'running', 'interrupted_unknown'):
+        try: fd = os.open(cancel_path(storage, jid, sha), os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+        except FileExistsError: pass
+        else:
+            with os.fdopen(fd, 'w') as stream:
+                json.dump({'at':time.time()}, stream);stream.flush();os.fsync(stream.fileno())
+        return result | {'cancel_requested':True}
+    return result
 
 
 def preview(storage, jid, sha, discovery=discover):
@@ -52,9 +82,10 @@ def status(storage, jid, sha):
     state = read_object(path, optional=True)
     if state is None:
         return {"status": "interrupted_unknown" if claim.exists() else "not_started",
-                "steps": [], "patch_sha256": sha}
+                "steps": [], "patch_sha256": sha, "cancel_requested":cancel_requested(storage,jid,sha)}
     if state.get("patch_sha256") != sha or state.get("id") != jid:
         raise ValueError("Quality receipt identity mismatch")
+    state['cancel_requested'] = cancel_requested(storage,jid,sha)
     if state["status"] == "completed":
         try:
             current = inspect(storage, jid)["patch_sha256"]
@@ -86,8 +117,12 @@ def execute(storage, jid, sha, expected, discovery=discover, stop_event=None,
              "started_at": time.time(), "expires_at": time.time() + manifest["timeout_seconds"] + 30,
              "review_requested": False, "automatic_adoption": False}
     save = lambda: worktree_tests.save(path, state)
+    class PersistentStop:
+        def is_set(self):
+            return cancel_requested(storage,jid,sha) or stop_event is not None and stop_event.is_set()
+    cancelled=PersistentStop()
     def check():
-        if stop_event is not None and stop_event.is_set():
+        if cancelled.is_set():
             raise InterruptedError("Cancelled")
         if not current() or inspect(storage, jid)["patch_sha256"] != sha:
             raise ValueError("Workflow or reviewed patch changed")
@@ -101,7 +136,7 @@ def execute(storage, jid, sha, expected, discovery=discover, stop_event=None,
             step["status"] = "running"
             save()
             receipt = worktree_tests.execute(storage, jid, sha, step["kind"],
-                                             test["fingerprint"], discovery, stop_event)
+                                             test["fingerprint"], discovery, cancelled)
             step["status"] = receipt["status"]
             step["verified"] = receipt.get("verified", False)
             step["exit_code"] = receipt.get("exit_code")
@@ -124,7 +159,7 @@ def execute(storage, jid, sha, expected, discovery=discover, stop_event=None,
         state["review_requested"] = True
         save()
         receipt = worktree_reviewer.execute(storage, jid, sha,
-                                             manifest["reviewer"]["fingerprint"], discovery, stop_event)
+                                             manifest["reviewer"]["fingerprint"], discovery, cancelled)
         step["status"] = receipt["status"]
         if receipt["status"] == "cancelled":
             raise InterruptedError("Cancelled")

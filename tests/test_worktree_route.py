@@ -235,8 +235,17 @@ class RouteTests(unittest.TestCase):
         with urllib.request.urlopen(base+'/worktrees',timeout=10) as r:self.assertIn(b'id="route-preview"',r.read())
         with self.assertRaises(urllib.error.HTTPError) as err:post('route-preview',self.params(),False)
         self.assertEqual(err.exception.code,403)
-        self.assertEqual(post('route-preview',self.params())['manifest']['max_model_calls'],3)
+        plan=post('route-preview',self.params())
+        self.assertEqual(plan['manifest']['max_model_calls'],3)
         self.assertFalse(self.calls.exists())
+        body=dict(self.params(),expected=plan['fingerprint'])
+        self.assertEqual(post('route-run',body)['id'],self.jid)
+        self.assertEqual(post('route-run',body)['id'],self.jid)
+        self.web.thread.join(timeout=30)
+        self.assertFalse(self.web.thread.is_alive())
+        self.assertEqual(post('route-status',{'id':self.jid})['status'],'awaiting_owner')
+        self.assertEqual(post('route-run',body)['status'],'awaiting_owner')
+        self.assertEqual(self.calls.read_text().splitlines(),['edit','test','edit','test','review'])
 
     def test_existing_tests_cannot_be_weakened_by_automated_route(self):
         self.make_stub(first_fail=False, weaken_tests=True)
@@ -244,3 +253,98 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(result['status'],'needs_attention')
         self.assertIn('Existing tests',result['error'])
         self.assertEqual(self.calls.read_text().splitlines(),['edit'])
+
+    def test_durable_confirmation_after_controller_loss_never_dispatches_again(self):
+        params=self.params()
+        plan=self.web.action('route-preview',params)
+        launch=worktree_route.authorize(self.store,self.storage,self.jid,params['brief'],120,2,plan['fingerprint'],self.discovery)
+        self.assertIsNotNone(launch)
+        self.assertEqual(worktree_route.status(self.storage,self.jid)['status'],'starting')
+        self.assertFalse(self.calls.exists())
+        root=load(self.storage,self.jid)[1]
+        grant=json.loads((root/'route.approval.json').read_text())
+        self.assertEqual(grant,plan)
+        recovered=WorktreeWeb(Store(self.store.path),self.storage,self.discovery)
+        self.assertEqual(recovered.action('route-status',{'id':self.jid})['status'],'interrupted_unknown')
+        repeated=recovered.action('route-run',dict(params,expected=plan['fingerprint']))
+        self.assertEqual(repeated['id'],self.jid)
+        self.assertEqual(repeated['status'],'interrupted_unknown')
+        self.assertNotIn('manifest',repeated)
+        self.assertRaises(ValueError,recovered.action,'route-run',dict(params,brief='different',expected=plan['fingerprint']))
+        self.assertRaises(ValueError,recovered.action,'run-preview',{'id':self.jid,'brief':'Bypass','timeout':120})
+        self.assertIsNone(recovered.thread)
+        self.assertFalse(self.calls.exists())
+        cancelled=recovered.action('route-cancel',{'id':self.jid})
+        self.assertTrue(cancelled['cancel_requested'])
+        self.assertTrue(WorktreeWeb(Store(self.store.path),self.storage,self.discovery).action('route-status',{'id':self.jid})['cancel_requested'])
+        # Even the still-held original worker grant sees the durable cancel intent.
+        result=worktree_route.execute(self.store,self.storage,self.jid,params['brief'],120,2,plan['fingerprint'],self.discovery,launch=launch)
+        self.assertEqual(result['status'],'cancelled')
+        self.assertEqual(result['reserved_model_calls'],0)
+        self.assertFalse(self.calls.exists())
+
+    def test_parallel_duplicate_confirmation_returns_identical_job(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self.make_stub(first_fail=False)
+        params=self.params()
+        plan=self.web.action('route-preview',params)
+        body=dict(params,expected=plan['fingerprint'])
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            a,b=list(pool.map(lambda _:self.web.action('route-run',body),range(2)))
+        self.assertEqual(a['id'],b['id'])
+        self.web.thread.join(timeout=30)
+        self.assertFalse(self.web.thread.is_alive())
+        recovered=WorktreeWeb(Store(self.store.path),self.storage,self.discovery)
+        receipt=recovered.action('route-run',body)
+        self.assertEqual(receipt['status'],'awaiting_owner')
+        self.assertEqual(receipt['id'],self.jid)
+        self.assertEqual(self.calls.read_text().splitlines(),['edit','test','review'])
+        self.assertIsNone(recovered.thread)
+
+    def test_repair_candidate_owner_fence_and_explicit_risk_override(self):
+        result=self.run_route()
+        failed=result['attempts'][0]
+        params={'id':failed['job_id'],'sha':failed['patch_sha256'],'note':'Explicit review','allow_unverified':True}
+        self.assertRaises(ValueError,self.web.action,'adoption-preview',params)
+        final=result['final_job_id']
+        self.assertEqual(worktree_route.route_for(self.storage,final),self.jid)
+        self.assertRaises(ValueError,self.web.action,'run-preview',{'id':final,'brief':'Bypass','timeout':120})
+        self.assertEqual(self.web.action('adoption-preview',{'id':final,'sha':result['final_patch_sha256'],'note':'Owner checked','allow_unverified':False})['manifest']['patch_sha256'],result['final_patch_sha256'])
+
+    def test_failed_checks_require_explicit_owner_risk_decision(self):
+        result=self.run_route(1)
+        params={'id':self.jid,'sha':result['attempts'][-1]['patch_sha256'],'note':'Owner inspected failure','allow_unverified':False}
+        self.assertRaises(ValueError,self.web.action,'adoption-preview',params)
+        self.assertTrue(self.web.action('adoption-preview',dict(params,allow_unverified=True))['manifest']['allow_incomplete_evidence'])
+        # Preview is not an application, a commit, or an acceptance.
+        self.assertEqual(worktree_adoption.status(self.storage,self.jid)['status'],'not_started')
+        self.assertEqual((self.source/'main.py').read_text(),'value = 1\n')
+
+    def test_manual_editor_approval_survives_restart_before_dispatch(self):
+        from unittest.mock import patch
+        params={'id':self.jid,'brief':'Synthetic manual correction','timeout':120}
+        plan=self.web.action('run-preview',params)
+        body=dict(params,expected=plan['fingerprint'])
+        original=self.web._action
+        def interrupted(action,request):
+            if action=='run':raise KeyboardInterrupt
+            return original(action,request)
+        with patch.object(self.web,'_action',side_effect=interrupted):
+            with self.assertRaises(KeyboardInterrupt):self.web.action('run',body)
+        recovered=WorktreeWeb(Store(self.store.path),self.storage,self.discovery)
+        self.assertEqual(recovered.action('status',{'id':self.jid})['status'],'interrupted_unknown')
+        self.assertEqual(recovered.action('run',body)['status'],'interrupted_unknown')
+        self.assertRaises(ValueError,recovered.action,'route-preview',self.params())
+        self.assertRaises(ValueError,recovered.action,'run-preview',params)
+        self.assertFalse(self.calls.exists())
+
+    def test_manual_editor_repeated_confirmation_after_completion(self):
+        params={'id':self.jid,'brief':'Synthetic manual correction','timeout':120}
+        plan=self.web.action('run-preview',params)
+        body=dict(params,expected=plan['fingerprint'])
+        self.web.action('run',body);self.web.thread.join(timeout=30)
+        self.assertFalse(self.web.thread.is_alive())
+        recovered=WorktreeWeb(Store(self.store.path),self.storage,self.discovery)
+        self.assertEqual(recovered.action('run',body)['status'],'review_required')
+        self.assertEqual(self.calls.read_text().splitlines(),['edit'])
+        self.assertIsNone(recovered.thread)

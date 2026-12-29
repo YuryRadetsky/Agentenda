@@ -33,6 +33,14 @@ class ProviderTests(unittest.TestCase):
             j=self.plan(provider);self.q.action(j['id'],'approve',j['fingerprint']);claimed=self.q.claim();run_child(self.q,claimed,threading.Event());self.assertEqual(self.q.detail(j['id'])['status'],'succeeded');self.assertEqual(self.q.detail(j['id'])['draft'],'Synthetic provider draft');self.assertEqual(self.task()['status'],'pending')
     def test_owner_adopts_and_dependency_handoff(self):
         j=self.plan();self.q.action(j['id'],'approve',j['fingerprint']);claimed=self.q.claim();self.q.finish(j['id'],claimed['fence'],{'draft':'Synthetic draft','usage':{}});detail=self.q.detail(j['id']);self.q.adopt(j['id'],'Owner corrected result','Checked fixture','',detail['task_attempt']);t=self.task();self.assertEqual(t['status'],'awaiting_approval');self.s.transition(t['id'],'approve',expected_attempt=t['attempt']);new=self.plan('codex','produce',True);self.assertIn('Owner corrected result',new['manifest']['prompt']);self.assertRaises(ValueError,self.q.adopt,j['id'],'again','note','',detail['task_attempt'])
+    def test_same_confirmation_is_idempotent_and_cancel_preserves_reported_usage(self):
+        j=self.plan();first=self.q.action(j['id'],'approve',j['fingerprint'])
+        self.assertEqual(self.q.action(j['id'],'approve',j['fingerprint'])['id'],first['id'])
+        claimed=self.q.claim();self.assertEqual(self.q.action(j['id'],'approve',j['fingerprint'])['status'],'running')
+        self.q.action(j['id'],'cancel');self.q.finish(j['id'],claimed['fence'],{'draft':'Discarded answer','usage':{'input_tokens':42,'output_tokens':7}})
+        detail=self.q.detail(j['id']);self.assertEqual(detail['status'],'cancelled');self.assertEqual(detail['draft'],'')
+        self.assertEqual(detail['usage'],{'input_tokens':42,'output_tokens':7});self.assertIsNone(self.q.claim())
+
     def test_owner_can_adopt_and_approve_in_one_transaction(self):
         j=self.plan();self.q.action(j['id'],'approve',j['fingerprint']);claimed=self.q.claim()
         self.q.finish(j['id'],claimed['fence'],{'draft':'Synthetic draft','usage':{}})

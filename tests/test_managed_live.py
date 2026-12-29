@@ -151,6 +151,13 @@ class ManagedLiveTests(TestCase):
         j2=provider.plan(t2['id'],'codex',t2['spec']['roles'][0],'PRIVATE_PROVIDER_BRIEF',30,False)
         result=self.snap();rows={j['id']:j for j in result['jobs']};self.assertEqual(rows[j1['id']]['status'],'running');self.assertEqual(rows[j1['id']]['kind'],'local');self.assertEqual(rows[j2['id']]['pending_action'],'approve_execution');self.assertEqual(result['summary']['running'],1);self.assertEqual(result['summary']['attention'],1);self.assertNotIn('PRIVATE_',json.dumps(result))
         self.assertTrue(local.finish(c['id'],c['fence'],{'draft':'PRIVATE_DRAFT','usage':{'input_tokens':10,'output_tokens':2},'truncated':False}));self.assertEqual(next(j for j in self.snap()['jobs'] if j['id']==j1['id'])['pending_action'],'review_draft');self.assertNotIn('PRIVATE_DRAFT',json.dumps(self.snap()))
+        self.assertEqual(rows[j2['id']]['tokens'],{})
+        with self.store.connection(True) as conn:
+            conn.execute('UPDATE provider_jobs SET usage=? WHERE id=?',
+                         (json.dumps(dict(input_tokens=42,cached_input_tokens=20,output_tokens=3,secret='PRIVATE')),j2['id']))
+        job=next(j for j in self.snap()['jobs'] if j['id']==j2['id'])
+        self.assertEqual(job['tokens'],dict(input_tokens=42,cached_input_tokens=20,output_tokens=3))
+        self.assertEqual(job['model'],j2['model'])
         provider.action(j2['id'],'approve',j2['fingerprint']);provider.claim();self.now+=60;self.assertEqual(next(j for j in self.snap()['jobs'] if j['id']==j2['id'])['status'],'interrupted_unknown')
 
     def test_live_endpoint_uses_private_metadata_projection(self):
@@ -164,3 +171,24 @@ class ManagedLiveTests(TestCase):
             with urllib.request.urlopen(urllib.request.Request(base+'/api/managed-live',b'{}',headers=h),timeout=3) as response:data=json.load(response)
             self.assertEqual(data['jobs'][0]['id'],self.jid);self.assertEqual(data['jobs'][0]['status'],'prepared');self.assertNotIn(str(self.repo),json.dumps(data))
         finally:app.shutdown();app.server_close();worker.join(timeout=3)
+
+    def test_route_budget_and_interruption(self):
+        self.create()
+        route = dict(route_id=self.jid, status='running', stage='checking',
+                     reserved_model_calls=1, max_model_calls=3, expires_at=self.now+42,
+                     attempts=[{'edit_usage': {'input_tokens':100, 'cached_input_tokens':80,
+                                               'output_tokens':False}, 'brief':'PRIVATE_BRIEF'}])
+        self.write('route.json',route)
+        def current():
+            return snapshot(self.store,self.storage,clock=lambda:self.now,
+                            active_route=('route',self.jid))['jobs'][0]
+        self.assertEqual(self.snap()['jobs'][0]['status'],'interrupted_unknown')
+        job=current()
+        self.assertEqual(job['status'],'running')
+        self.assertEqual(job['route']['seconds_left'],42)
+        self.assertEqual(job['route']['tokens'],{'input_tokens':100,'cached_input_tokens':80})
+        self.assertNotIn('PRIVATE_BRIEF',json.dumps(job))
+        self.now+=43
+        self.assertEqual(current()['status'],'interrupted_unknown')
+        self.write('route.json',dict(route,reserved_model_calls=4))
+        self.assertIsNone(current()['route'])

@@ -45,7 +45,9 @@ def preview(storage,jid,sha,kind,discovery=discover):
 
 def save(path,state):
     tmp=path.with_name(path.name+'-'+uuid.uuid4().hex+'.tmp')
-    with tmp.open('x') as out:json.dump(state,out,ensure_ascii=False,indent=2)
+    fd=os.open(tmp,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+    with os.fdopen(fd,'w') as out:
+        json.dump(state,out,ensure_ascii=False,indent=2);out.flush();os.fsync(out.fileno())
     os.replace(tmp,path)
 
 

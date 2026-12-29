@@ -209,3 +209,113 @@ class BackupTests(unittest.TestCase):
         restore(self.snapshot,self.recovered,live_db=self.live)
         with closing(sqlite3.connect(self.recovered)) as conn:
             self.assertEqual(conn.execute('SELECT title FROM monitor_labels').fetchone(),('My local label',))
+
+    def test_older_schema_backup_restore_then_atomic_upgrade(self):
+        import json
+        # Emulate a known older schema on a synthetic copy: none of the
+        # newer execution tables existed and there was no workspace row.
+        with self.store.connection(True) as conn:
+            for table in ('adaptive_attempts','adaptive_grants','adaptive_routes','provider_auto_jobs',
+                          'provider_auto_grants','provider_jobs','auto_dispatches','auto_runs','local_adoptions',
+                          'local_jobs','execution_jobs','workspace_agent_entries','workspace_agent_sources',
+                          'lifecycle_history','lifecycle_observations','worktree_bindings'):
+                conn.execute('DROP TABLE IF EXISTS '+table)
+            conn.execute('ALTER TABLE tasks DROP COLUMN quality_verdict')
+            conn.execute("DELETE FROM settings WHERE key='workspace'")
+            conn.execute("INSERT INTO settings (key,value) VALUES ('inventory',?)",
+                         (json.dumps({'projects_root':str(self.root/'legacy-inventory')}),))
+            task=conn.execute('SELECT id FROM tasks WHERE run_id=? ORDER BY ordinal LIMIT 1',(self.run,)).fetchone()[0]
+            conn.execute("UPDATE tasks SET status='running',attempt=2 WHERE id=?",(task,))
+        backup(self.live,self.snapshot)
+        before=self.snapshot.read_bytes()
+        restored=restore(self.snapshot,self.recovered,live_db=self.live)
+        self.assertEqual(restored['foreign_keys'],'ok')
+        with closing(sqlite3.connect(self.recovered)) as conn:
+            self.assertEqual(conn.execute("SELECT status,attempt FROM tasks WHERE id=?",(task,)).fetchone(),('failed',3))
+            self.assertIsNone(conn.execute("SELECT name FROM sqlite_master WHERE name='local_jobs'").fetchone())
+        # Store performs the supported additive migration without restoring
+        # old jobs, restarting execution, or activating legacy discovery.
+        upgraded=Store(self.recovered)
+        with upgraded.connection() as conn:
+            self.assertIn('quality_verdict',{row[1] for row in conn.execute('PRAGMA table_info(tasks)')})
+            self.assertIn('dependencies',{row[1] for row in conn.execute('PRAGMA table_info(local_jobs)')})
+            self.assertEqual(conn.execute('SELECT count(*) FROM provider_jobs').fetchone()[0],0)
+            ws=json.loads(conn.execute("SELECT value FROM settings WHERE key='workspace'").fetchone()[0])
+            self.assertFalse(any(ws['monitors'].values()))
+            self.assertFalse(any(ws['lifecycle_capture'].values()))
+            self.assertEqual(ws['roots'],[])
+            self.assertEqual(conn.execute('SELECT title FROM runs WHERE id=?',(self.run,)).fetchone()[0],'Synthetic process')
+        self.assertEqual(self.snapshot.read_bytes(),before)
+        with closing(sqlite3.connect(self.live)) as conn:
+            self.assertEqual(conn.execute("SELECT status,attempt FROM tasks WHERE id=?",(task,)).fetchone(),('running',2))
+
+    def test_failed_upgrade_rolls_back_schema_and_data(self):
+        from unittest.mock import patch
+        from agentdesk.store import SCHEMA
+        old=self.root/'old.sqlite3'
+        with closing(sqlite3.connect(old)) as conn:
+            conn.executescript(SCHEMA)
+            conn.execute("INSERT INTO settings VALUES ('historical','keep me')")
+            conn.commit()
+        old.chmod(0o600)
+        with patch('agentdesk.workspace.initialize',side_effect=ValueError('Synthetic interrupted migration')):
+            with self.assertRaisesRegex(ValueError,'interrupted migration'):
+                Store(old)
+        with closing(sqlite3.connect(old)) as conn:
+            self.assertEqual(conn.execute("SELECT value FROM settings WHERE key='historical'").fetchone(),('keep me',))
+            self.assertIsNone(conn.execute("SELECT name FROM sqlite_master WHERE name='provider_jobs'").fetchone())
+            self.assertNotIn('quality_verdict',{row[1] for row in conn.execute('PRAGMA table_info(tasks)')})
+        upgraded=Store(old)
+        with upgraded.connection() as conn:
+            self.assertEqual(conn.execute("SELECT value FROM settings WHERE key='historical'").fetchone()[0],'keep me')
+            self.assertIsNotNone(conn.execute("SELECT name FROM sqlite_master WHERE name='provider_jobs'").fetchone())
+
+    def test_adaptive_grants_fenced_and_attempt_history_preserved(self):
+        now='2026-01-01T00:00:00+00:00'
+        pending=self.store.start_run(self.project,'general-development','Another synthetic run')
+        with self.store.connection(True) as conn:
+            for run,state,grant in ((self.run,'active','grant1'),(pending,'awaiting_owner','grant2')):
+                conn.execute("INSERT INTO adaptive_routes(run_id,approval,state,budget,reserved,deadline) VALUES (?,?,?,?,?,?)",(run,grant,state,2,1,9999999999))
+                conn.execute("INSERT INTO adaptive_grants(run_id,manifest,automatic) VALUES (?,?,1)",(run,'{"fictional":true}'))
+            task=conn.execute('SELECT id FROM tasks WHERE run_id=? ORDER BY ordinal LIMIT 1',(self.run,)).fetchone()[0]
+            conn.execute("INSERT INTO provider_jobs (id,run_id,task_id,task_epoch,task_status,provider,role,model,manifest,fingerprint,timeout_seconds,status,fence,lease_until,usage,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",('provider',self.run,task,1,'pending','codex','specialist','fixture','{}','digest',30,'running','old',9999999999,'{"input_tokens":4}',now,now))
+            conn.execute("INSERT INTO adaptive_attempts(job_id,run_id,ordinal,parent_id,checks) VALUES (?,?,?,?,?)",('provider',self.run,1,None,None))
+        backup(self.live,self.snapshot)
+        report=restore(self.snapshot,self.recovered,live_db=self.live)['recovery_fence']
+        self.assertEqual(report['adaptive_routes'],2)
+        self.assertEqual(report['adaptive_grants'],2)
+        recovered=Store(self.recovered)
+        with recovered.connection() as conn:
+            self.assertEqual(dict(conn.execute('SELECT run_id,state FROM adaptive_routes')),{self.run:'interrupted_unknown',pending:'stopped'})
+            self.assertEqual(conn.execute('SELECT count(*) FROM adaptive_grants WHERE automatic=1').fetchone()[0],0)
+            self.assertEqual(conn.execute('SELECT count(*) FROM adaptive_attempts').fetchone()[0],1)
+            self.assertEqual(conn.execute("SELECT status,usage FROM provider_jobs WHERE id='provider'").fetchone()[:],('cancelled','{"input_tokens":4}'))
+        with self.store.connection() as conn:
+            self.assertEqual(conn.execute('SELECT count(*) FROM adaptive_grants WHERE automatic=1').fetchone()[0],2)
+
+    def test_recovery_rejects_unknown_authority_column(self):
+        with self.store.connection(True) as conn:
+            conn.execute('ALTER TABLE provider_jobs ADD COLUMN future_authority TEXT')
+        backup(self.live,self.snapshot)
+        with self.assertRaisesRegex(ValueError,'Unrecognized Agentenda recovery schema'):
+            restore(self.snapshot,self.recovered,live_db=self.live)
+        self.assertFalse(self.recovered.exists())
+
+    def test_source_replacement_during_snapshot_refused(self):
+        from unittest.mock import patch
+        import shutil
+        connect=sqlite3.connect
+        replaced=self.root/'original.sqlite3'
+        def swap(path,*args,**kwargs):
+            conn=connect(path,*args,**kwargs)
+            if path==self.live.as_uri()+'?mode=ro' and not replaced.exists():
+                self.live.rename(replaced)
+                shutil.copyfile(replaced,self.live)
+                self.live.chmod(0o600)
+            return conn
+        with patch('agentdesk.backup.sqlite3.connect',side_effect=swap):
+            with self.assertRaisesRegex(ValueError,'replaced during snapshot') as failure:
+                backup(self.live,self.snapshot)
+        self.assertNotIn(str(self.root),str(failure.exception))
+        self.assertFalse(self.snapshot.exists())
+        self.assertEqual(list(self.root.glob('.agentdesk-snapshot-*')),[])
