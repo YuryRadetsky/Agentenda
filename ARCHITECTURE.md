@@ -34,6 +34,10 @@ Browser UI ── loopback HTTP ── Store / workflow state machine ── SQL
 
 Dependencies are a directed acyclic graph. An implementation's result may feed independent review and verification tasks; acceptance depends on the required quality gates. Task reports, test evidence, patch hashes and owner decisions are different records. Rework invalidates the appropriate task attempt; it is not an automatic model retry.
 
+New bounded text-route grants dispatch ready independent stages without waiting for sibling draft acceptance; dependent stages still require owner-reviewed reports. The provider worker stays serial to avoid unexpected simultaneous quota usage.
+
+An isolated patch can optionally use a single quality-pipeline approval. Each detected supported offline test is planned and fingerprinted in advance. Only if every test returns fresh, verified exit code zero does the pipeline request one independent Codex review of the same diff. Failures, cancellation, stale inputs or interruption stop the pipeline; there is no automatic retry or adoption. The owner still makes the final judgment.
+
 Provider drafts are untrusted. A report that says “tests passed” is not equivalent to a recorded test command. Actual isolated tests and review evidence are bound to the reviewed diff; application of a patch still requires separate consent, clean expected source and matching approval.
 
 ## External interfaces
@@ -42,6 +46,6 @@ Provider drafts are untrusted. A report that says “tests passed” is not equi
 - Local HTTP: loopback only, expected Host/Origin checks and session token for private reads and writes.
 - MCP: optional stdio interface for a specifically scoped task and role. Default read-only; optional reporting/specialist proposals need separate authority.
 - Provider adapters: optional Claude Code/Codex executable. CLI discovery checks capabilities, not account validity or model quality.
-- Isolated code work: explicit committed snapshot and separate approval for editing, independent review, testing and applying a patch.
+- Isolated code work: explicit committed snapshot and approval for editing, for independent review and testing (individually or as one bounded quality pipeline), and separately for applying a patch.
 
 See [Security](SECURITY.md), [Provider readiness](docs/PROVIDER_READINESS.md) and [Backup and recovery](BACKUP_RECOVERY.md) for boundaries and limitations.

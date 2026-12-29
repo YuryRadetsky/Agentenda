@@ -5,6 +5,7 @@ import threading
 from pathlib import Path
 from . import worktrees,worktree_runner,worktree_bindings as bindings,worktree_reviewer,worktree_tests,worktree_adoption
 from .provider_transport import discover
+from . import quality_pipeline
 
 class WorktreeWeb:
     def __init__(self,store,storage=None,discovery=discover):
@@ -90,6 +91,45 @@ class WorktreeWeb:
             with self.lock:
                 if self.thread and self.thread.is_alive():raise ValueError('Wait until isolated execution and checks finish')
                 return worktree_adoption.apply(*params,body['expected'])
+        if action in ('quality-preview','quality-status','quality-cancel','quality-run'):
+            required={'id','sha'}|({'expected'} if action=='quality-run' else set())
+            if set(body)!=required:raise ValueError('Invalid quality pipeline request')
+            jid=body['id'];sha=body['sha'];self.record(jid)
+            key=('quality',jid,sha)
+            def current():
+                try:
+                    self.record(jid)
+                    if bindings.row(self.store,jid):bindings.get_context(self.store,jid,'review_required')
+                    return True
+                except (ValueError,OSError):return False
+            if action=='quality-preview':
+                if not current():raise ValueError('Workflow task binding changed')
+                return quality_pipeline.preview(self.storage,jid,sha,self.discovery)
+            if action=='quality-status':
+                result=quality_pipeline.status(self.storage,jid,sha)
+                with self.lock:
+                    if key==getattr(self,'quality_active',None) and not result.get('steps') and result['status'] in ('not_started','interrupted_unknown'):result['status']='starting'
+                    elif key in self.start_errors and result['status']=='not_started':result.update(status='failed_to_start',error=self.start_errors[key])
+                    elif result['status']=='running' and key!=getattr(self,'quality_active',None):result.update(status='interrupted_unknown',error='Pipeline not managed by this process; inspect individual receipts')
+                return result
+            with self.lock:
+                if action=='quality-cancel':
+                    if key!=getattr(self,'quality_active',None) or not self.stop_event:raise ValueError('No matching active quality pipeline')
+                    self.stop_event.set()
+                    return {'status':'cancelling'}
+                if self.thread and self.thread.is_alive():raise ValueError('An isolated execution is already active')
+                if not current():raise ValueError('Workflow task binding changed')
+                plan=quality_pipeline.preview(self.storage,jid,sha,self.discovery)
+                if plan['fingerprint']!=body['expected']:raise ValueError('Quality plan changed; approve it again')
+                self.active=jid;self.quality_active=key;self.stop_event=threading.Event();self.start_errors.pop(key,None)
+                def worker():
+                    try:quality_pipeline.execute(self.storage,jid,sha,body['expected'],self.discovery,self.stop_event,current)
+                    except (ValueError,OSError):
+                        with self.lock:self.start_errors[key]='Quality pipeline could not start; review a fresh plan'
+                    finally:
+                        with self.lock:self.active=None;self.quality_active=None
+                self.thread=threading.Thread(target=worker,daemon=True,name='agentenda-quality-pipeline');self.thread.start()
+                return {'status':'starting','id':jid}
         if action=='test-options' and set(body)=={'id'}:
             self.record(body['id']);return {'options':worktree_tests.options(self.storage,body['id'])}
         if action in ('test-preview','test-status') and set(body)=={'id','sha','kind'}:
@@ -158,6 +198,8 @@ class WorktreeWeb:
         if action=='recover' and set(body)=={'id'}:
             jid=body['id'];self.record(jid);result=worktree_runner.recover(self.storage,jid);bindings.finish(self.store,jid,'failed');return result
         if action=='release' and set(body)=={'id'}:
+            with self.lock:
+                if self.active==body['id'] and self.thread and self.thread.is_alive():raise ValueError('Wait until isolated execution and checks finish')
             if worktree_runner.status(self.storage,body['id'])['status'] in ('running','initializing','interrupted_unknown'):raise ValueError('Wait until execution is stopped')
             return bindings.release(self.store,body['id'])
         if action=='preview' and set(body)=={'project_id'}:return worktrees.preview(self.source(body['project_id']))

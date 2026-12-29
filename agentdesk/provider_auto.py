@@ -50,7 +50,7 @@ class ProviderAuto:
             entries.append({'task_id':task['id'],'title':spec['title'],'epoch':task['attempt']+1,'provider':provider,'role':role,'model':a['model'],'digest':a['digest']})
         if not entries:raise ValueError('No registered eligible text stages; select a registered provider role first')
         return {'run_id':rid,'project_id':run['project_id'],'project_name':run['project_name'],'snapshot_digest':fingerprint(json.loads(run['snapshot'])),'brief':brief,'tasks':entries,'manual_tasks':manual,
-                'max_calls':min(max_calls,len(entries)),'requested_max_calls':max_calls,'timeout_seconds':timeout,'duration_seconds':TTL,'scope':'text_drafts_only','dependencies':'owner_reviewed_reports_only','project_files':False,'auto_accept':False,'retry':False}
+                'max_calls':min(max_calls,len(entries)),'requested_max_calls':max_calls,'timeout_seconds':timeout,'duration_seconds':TTL,'scope':'text_drafts_only','dependencies':'owner_reviewed_reports_only','dispatch_independent_ready_stages':True,'project_files':False,'auto_accept':False,'retry':False}
     def preview(self,rid,max_calls,timeout):
         with self.store.connection() as conn:
             if summary(conn,rid):raise ValueError('An automatic grant already exists for this run')
@@ -122,14 +122,23 @@ class ProviderAuto:
         jobs=conn.execute('SELECT j.* FROM provider_auto_jobs a JOIN provider_jobs j ON j.id=a.job_id WHERE a.run_id=?',(rid,)).fetchall()
         if any(j['status'] in ('failed','cancelled') for j in jobs):self._state(conn,row,'paused','call_failed_no_retry');return
         if any(j['status'] in ('planned','queued','running') for j in jobs):self._state(conn,row,'active','running');return
-        if any(j['status']=='succeeded' and not j['adopted_at'] for j in jobs) or any(t['status']=='awaiting_approval' for t in tasks):self._state(conn,row,'active','owner_review');return
+        unreviewed={j['task_id'] for j in jobs if j['status']=='succeeded' and not j['adopted_at']}
+        awaiting_owner=bool(unreviewed) or any(t['status']=='awaiting_approval' for t in tasks)
+        # Old manifests retain their original semantics. New grants may start
+        # independent ready steps while another draft is waiting for review;
+        # successors still require an owner-reviewed dependency report.
+        independent=grant.get('dispatch_independent_ready_stages') is True
+        if any(j['task_id'] in unreviewed and not q.current(conn,j) for j in jobs if j['status']=='succeeded' and not j['adopted_at']):raise ValueError('Draft attempt changed before review')
+        if awaiting_owner and (not independent or len(jobs)>=grant['max_calls']):
+            self._state(conn,row,'active','owner_review');return
         if len(jobs)>=grant['max_calls']:self._state(conn,row,'complete','budget_used');return
         authorized={a['task_id']:a for a in grant['tasks']}
         if all(t['status'] in ('done','skipped') for t in tasks if t['id'] in authorized):self._state(conn,row,'complete','eligible_steps_done');return
+        manual_ready=False
         for t in tasks:
-            if t['status']!='pending' or not self.store.readiness(t,tasks)[0]:continue
+            if t['status']!='pending' or t['id'] in unreviewed or not self.store.readiness(t,tasks)[0]:continue
             a=authorized.get(t['id'])
-            if not a:self._state(conn,row,'active','manual_step');continue
+            if not a:manual_ready=True;continue
             if t['attempt']+1!=a['epoch']:raise ValueError('Task attempt changed')
             if conn.execute('SELECT 1 FROM provider_jobs WHERE task_id=? AND task_epoch=?',(t['id'],a['epoch'])).fetchone():raise ValueError('Task already attempted')
             if q.conflict(conn,t['id']):self._state(conn,row,'active','other_execution');return
@@ -138,4 +147,5 @@ class ProviderAuto:
             if definition['digest']!=a['digest'] or definition['model']!=a['model'] or binary_identity(cli['identity']['path'])!=cli['identity'] or a['provider']=='claude' and claude_profile()!=cli.get('auth_profile','default'):raise ValueError('Provider or definition changed')
             job=q.plan_in(conn,t['id'],a['provider'],a['role'],grant['brief'],grant['timeout_seconds'],True,cli);q.queue_in(conn,q.row(conn,job['id']),'Covered by bounded run authorization')
             conn.execute('INSERT INTO provider_auto_jobs VALUES (?,?,?,?)',(rid,t['id'],a['epoch'],job['id']));self.store.event(conn,rid,t['id'],'auto_provider_queued',{'job_id':job['id'],'provider':a['provider'],'role':a['role']});self._state(conn,row,'active','running');return job['id']
+        self._state(conn,row,'active','owner_review' if awaiting_owner else 'manual_step' if manual_ready else 'waiting')
         return None

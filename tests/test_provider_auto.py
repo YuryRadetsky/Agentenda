@@ -33,3 +33,38 @@ class ProviderAutoTests(unittest.TestCase):
         report=self.a.preview(self.rid,2,30);self.stub.write_text(self.stub.read_text()+'# changed');self.assertRaises(ValueError,self.a.start,self.rid,2,30,report['fingerprint']);self.authorize();path=self.co/'product-manager.toml';path.write_text(path.read_text()+'# changed');self.assertIsNone(self.a.tick());self.assertEqual(self.status()['state'],'paused');self.assertEqual(self.status()['jobs'],[])
     def test_code_and_real_test_stages_excluded(self):
         self.rid=self.create_run(self.real,'development');m=self.a.preview(self.rid,4,30)['manifest'];self.assertEqual(len(m['tasks']),1);self.assertEqual(m['tasks'][0]['role'],'planner');self.assertEqual(m['max_calls'],1);self.assertEqual(sum(t['reason']=='code_or_check_requires_explicit_approval' for t in m['manual_tasks']),3);self.assertFalse(m['project_files']);self.assertFalse(m['auto_accept'])
+
+    def test_independent_quality_drafts_do_not_wait_for_sibling_acceptance(self):
+        self.authorize(4)
+        plan=self.a.tick();self.fake_finish(plan)
+        self.assertIsNone(self.a.tick())  # Production requires the accepted plan.
+        self.q.adopt(plan,'Synthetic plan approved','Checked fixture','',self.task()['attempt'],approve_step=True)
+        produce=self.a.tick();self.fake_finish(produce)
+        self.assertIsNone(self.a.tick())  # Checks require accepted production.
+        self.q.adopt(produce,'Approved synthetic production','Checked fixture','',self.task('produce')['attempt'])
+        review=self.a.tick();self.fake_finish(review)
+        self.assertEqual(self.task('review')['status'],'pending')
+        verify=self.a.tick();self.assertIsNotNone(verify);self.assertNotEqual(review,verify)
+        prompt=self.q.detail(verify)['manifest']['prompt']
+        self.assertIn('Approved synthetic production',prompt)
+        self.assertNotIn('Synthetic draft',prompt)
+        self.fake_finish(verify)
+        self.assertIsNone(self.a.tick());self.assertEqual(self.status()['note'],'owner_review')
+        self.q.adopt(review,'Owner reviewed first check','Checked fixture','pass',self.task('review')['attempt'])
+        self.q.adopt(verify,'Owner reviewed second check','Checked fixture','pass',self.task('verify')['attempt'])
+        self.assertIsNone(self.a.tick());self.assertEqual(self.status()['state'],'complete')
+        self.assertEqual(self.task('accept')['status'],'pending')
+        self.assertEqual(len(self.status()['jobs']),4)
+
+    def test_rework_gate_blocks_independent_successor_and_no_retry(self):
+        self.authorize(4)
+        plan=self.a.tick();self.fake_finish(plan)
+        self.q.adopt(plan,'Checked plan','Owner review','',self.task()['attempt'],approve_step=True)
+        produce=self.a.tick();self.fake_finish(produce)
+        self.q.adopt(produce,'Checked result','Owner review','',self.task('produce')['attempt'])
+        review=self.a.tick();self.fake_finish(review)
+        verify=self.a.tick();self.assertIsNotNone(verify)
+        self.q.adopt(review,'Defect found','Owner review','changes_required',self.task('review')['attempt'])
+        self.assertIsNone(self.q.claim()) # queued verification is no longer authorized by readiness
+        self.assertIsNone(self.a.tick());self.assertEqual(self.status()['state'],'paused')
+        self.assertEqual(self.task('accept')['status'],'pending')

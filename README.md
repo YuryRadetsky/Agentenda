@@ -90,7 +90,7 @@ The proposed debug workflow can look like this:
 | Verification | Tester | Reproducible checks and their actual results |
 | Acceptance | You | Approve the result or request revision |
 
-Review and verification depend on the implementation; acceptance depends on both. Missing suitable provider roles fall back to manual work rather than silently selecting a different provider. This illustrative scenario is not a recorded successful AI coding run.
+Review and verification depend on the implementation; acceptance depends on both. In an isolated worktree, the optional automated quality check runs supported offline tests first, then requests one independent Codex review only if every test passes. You approve the exact patch and commands before any checks run; review output remains a draft, and applying changes is a separate decision. Missing suitable provider roles fall back to manual work rather than silently selecting a different provider. This illustrative scenario is not a recorded successful AI coding run.
 
 ### Other useful scenarios
 

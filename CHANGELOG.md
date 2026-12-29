@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Bounded automated quality pipeline: run approved offline tests first, then at most one independent Codex review of the same patch. No retry or automatic adoption.
+- Independent ready text stages no longer wait for sibling draft acceptance; dependent stages still require reviewed output and requests remain serial.
+- Local synthetic workflow and HTTP tests cover failed checks, cancellation, stale inputs, invalid approval and provider drift. Live-provider validation remains outstanding.
+
 ## 0.1.0-alpha.29 — initial public developer preview (candidate)
 
 - Local project registration, role catalog and deterministic goal-to-team planning.
