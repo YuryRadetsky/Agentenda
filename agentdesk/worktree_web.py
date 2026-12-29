@@ -5,7 +5,7 @@ import threading
 from pathlib import Path
 from . import worktrees,worktree_runner,worktree_bindings as bindings,worktree_reviewer,worktree_tests,worktree_adoption
 from .provider_transport import discover
-from . import quality_pipeline
+from . import quality_pipeline, worktree_route
 
 class WorktreeWeb:
     def __init__(self,store,storage=None,discovery=discover):
@@ -78,10 +78,11 @@ class WorktreeWeb:
         if thread and thread.is_alive():thread.join(timeout=3)
     def action(self,action,body):
         if action=='projects' and not body:return {'projects':self.projects(),'jobs':self.jobs()}
-        if action=='record-task-result' and set(body)=={'id','report'}:
-            self.record(body['id']);return worktree_adoption.record_task_result(self.store,self.storage,body['id'],body['report'])
+        if action=='record-task-result' and set(body) in ({'id','report'},{'id','report','complete_quality'}):
+            self.record(body['id']);return worktree_adoption.record_task_result(self.store,self.storage,body['id'],body['report'],body.get('complete_quality',False))
         if action=='adoption-status' and set(body)=={'id'}:
-            self.record(body['id']);return worktree_adoption.status(self.storage,body['id'])
+            self.record(body['id']);result=worktree_adoption.status(self.storage,body['id'])
+            return result|{'can_record_quality':worktree_adoption.can_record_quality(self.store,self.storage,body['id'],result)}
         if action in ('adoption-preview','adoption-apply'):
             required={'id','sha','note','allow_unverified'}|({'expected'} if action=='adoption-apply' else set())
             if set(body)!=required:raise ValueError('Invalid adoption request')
@@ -90,7 +91,40 @@ class WorktreeWeb:
             if action=='adoption-preview':return worktree_adoption.preview(*params)
             with self.lock:
                 if self.thread and self.thread.is_alive():raise ValueError('Wait until isolated execution and checks finish')
-                return worktree_adoption.apply(*params,body['expected'])
+                result=worktree_adoption.apply(*params,body['expected'])
+                return result|{'can_record_quality':worktree_adoption.can_record_quality(self.store,self.storage,jid,result)}
+        if action in ('route-preview','route-run','route-status','route-cancel'):
+            required={'id'} if action in ('route-status','route-cancel') else {'id','brief','timeout','max_edits'}|({'expected'} if action=='route-run' else set())
+            if set(body)!=required:raise ValueError('Invalid orchestration route request')
+            jid=body['id'];self.record(jid);key=('route',jid)
+            if action=='route-status':
+                result=worktree_route.status(self.storage,jid)
+                with self.lock:
+                    if key==getattr(self,'route_active',None) and not result['attempts'] and result['status'] in ('not_started','interrupted_unknown'):result['status']='starting'
+                    elif key in self.start_errors and result['status']=='not_started':result.update(status='failed_to_start',error=self.start_errors[key])
+                    elif result['status']=='running' and key!=getattr(self,'route_active',None):result.update(status='interrupted_unknown',error='Route not managed by this process; inspect individual receipts')
+                return result
+            if action=='route-preview':
+                return worktree_route.preview(self.storage,jid,body['brief'],body['timeout'],body['max_edits'],self.discovery,worktree_route.context_for(self.store,jid,'prepared'))
+            with self.lock:
+                if action=='route-cancel':
+                    if key!=getattr(self,'route_active',None) or not self.stop_event:raise ValueError('No matching active route')
+                    self.stop_event.set()
+                    return {'status':'cancelling'}
+                if self.thread and self.thread.is_alive():raise ValueError('An isolated execution is already active')
+                plan=worktree_route.preview(self.storage,jid,body['brief'],body['timeout'],body['max_edits'],self.discovery,worktree_route.context_for(self.store,jid,'prepared'))
+                if plan['fingerprint']!=body['expected']:raise ValueError('Route plan changed; approve it again')
+                self.active=jid;self.route_active=key;self.stop_event=threading.Event();self.start_errors.pop(key,None)
+                def on_attempt(attempt_id):
+                    with self.lock:self.active=attempt_id
+                def worker():
+                    try:worktree_route.execute(self.store,self.storage,jid,body['brief'],body['timeout'],body['max_edits'],body['expected'],self.discovery,self.stop_event,on_attempt)
+                    except (ValueError,OSError):
+                        with self.lock:self.start_errors[key]='Route could not start; review a fresh plan'
+                    finally:
+                        with self.lock:self.active=None;self.route_active=None
+                self.thread=threading.Thread(target=worker,daemon=True,name='agentenda-orchestration-route');self.thread.start()
+                return {'status':'starting','id':jid}
         if action in ('quality-preview','quality-status','quality-cancel','quality-run'):
             required={'id','sha'}|({'expected'} if action=='quality-run' else set())
             if set(body)!=required:raise ValueError('Invalid quality pipeline request')

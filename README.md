@@ -92,6 +92,8 @@ The proposed debug workflow can look like this:
 
 Review and verification depend on the implementation; acceptance depends on both. In an isolated worktree, the optional automated quality check runs supported offline tests first, then requests one independent Codex review only if every test passes. You approve the exact patch and commands before any checks run; review output remains a draft, and applying changes is a separate decision. Missing suitable provider roles fall back to manual work rather than silently selecting a different provider. This illustrative scenario is not a recorded successful AI coding run.
 
+For an approved isolated snapshot with a supported test command, choose **Prepare automated workflow** to authorize an edit, offline tests, and at most one independent review of the generated text diff. Optionally authorize exactly one fresh repair if a verified test fails. This consumes at most three model requests, preserves failed candidates, and pauses for human acceptance. Model requests can consume your provider allowance; no token or price guarantee is implied. Review findings and any unsupported build/test commands still require human judgment. After applying an exact, verified patch, the owner can explicitly record review and test evidence in both workflow quality gates; final owner acceptance remains separate. Only Codex repository execution is implemented in this route; Claude text workflows remain separate.
+
 ### Other useful scenarios
 
 - **Several projects at once:** inspect available external session metadata and managed work by project, without assuming all observed sessions are active.

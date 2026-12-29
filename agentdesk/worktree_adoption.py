@@ -85,22 +85,86 @@ def status(storage,jid):
     return result
 
 
-def record_task_result(store,storage,jid,report):
+def quality_gate_evidence(storage,jid,receipt):
+    """Only real, current receipts on the adopted patch may close the gates."""
+    sha=receipt['patch_sha256']
+    source=Path(receipt['source'])
+    if git(source,'rev-parse','HEAD').decode().strip()!=receipt['base'] or git(source,'diff','--name-only','-z'):
+        raise ValueError('Adopted source changed since approval')
+    staged=git(source,'diff','--cached','--binary','--full-index','--no-ext-diff','--no-textconv','--no-renames',receipt['base'])
+    if hashlib.sha256(staged).hexdigest()!=sha:
+        raise ValueError('Adopted staged patch changed since approval')
+    review=worktree_reviewer.status(storage,jid,sha)
+    if review['status']!='reviewed' or not review.get('report'):
+        raise ValueError('Fresh independent review is required')
+    commands=worktree_tests.options(storage,jid)
+    if not commands:raise ValueError('No verified test command')
+    evidence=[]
+    for command in commands:
+        result=worktree_tests.status(storage,jid,sha,command['id'])
+        if result['status']!='passed' or result.get('verified') is not True or result.get('exit_code')!=0:
+            raise ValueError('All supported test commands must have fresh passing evidence')
+        evidence.append(command['id']+' (exit 0)')
+    return evidence
+
+
+def quality_gate_rows(store,conn,row,task):
+    if task['step_key']!='produce':raise ValueError('Only a standard implementation task supports recording both checks')
+    run=conn.execute('SELECT snapshot FROM runs WHERE id=?',(row['run_id'],)).fetchone()
+    if not run or (json.loads(run['snapshot']).get('orchestration') or {}).get('kind') not in ('development','debug'):
+        raise ValueError('Only an implementation workflow supports this path')
+    gates=[]
+    for key in ('review','verify'):
+        gate=conn.execute('SELECT * FROM tasks WHERE run_id=? AND step_key=?',(row['run_id'],key)).fetchone()
+        if not gate or gate['status']!='pending' or store.provider_execution.conflict(conn,gate['id']):
+            raise ValueError('Quality gate is no longer available')
+        spec=json.loads(gate['spec'])
+        if spec.get('quality_gate') is not True or spec.get('rework_target')!='produce' or spec.get('dependencies')!=['produce']:
+            raise ValueError('Quality gate differs from standard implementation workflow')
+        gates.append(gate)
+    return gates
+
+
+def can_record_quality(store,storage,jid,receipt):
+    if receipt.get('status')!='applied' or not receipt.get('verified') or not receipt.get('task_binding'):return False
+    try:
+        quality_gate_evidence(storage,jid,receipt)
+        with store.connection() as conn:
+            row=conn.execute('SELECT * FROM worktree_bindings WHERE id=?',(jid,)).fetchone()
+            if not row or row['status']!='released':return False
+            task,epoch=store._active_epoch(conn,row['task_id'])
+            if epoch!=row['task_epoch'] or store.provider_execution.conflict(conn,row['task_id']):return False
+            quality_gate_rows(store,conn,row,task)
+        return True
+    except (ValueError,OSError,KeyError,TypeError):return False
+
+
+def record_task_result(store,storage,jid,report,complete_quality=False):
     from .store import short,now
+    if type(complete_quality) is not bool:raise ValueError('Quality gate approval must be explicit')
     result=short(report,'Owner-reviewed task report',4000)
     if CREDENTIAL.search(result):raise ValueError('Possible credential in report')
     receipt=status(storage,jid)
     if receipt['status']!='applied' or not receipt.get('verified') or not receipt.get('task_binding'):raise ValueError('No verified application receipt bound to a workflow task')
     binding=receipt['task_binding']
+    evidence=quality_gate_evidence(storage,jid,receipt) if complete_quality else None
     with store.connection(True) as conn:
         row=conn.execute('SELECT * FROM worktree_bindings WHERE id=?',(jid,)).fetchone()
         if row is None or row['status']!='released' or row['task_id']!=binding['task_id']:raise ValueError('Task link no longer available')
         task,epoch=store._active_epoch(conn,row['task_id']);spec=json.loads(task['spec'])
         if epoch!=row['task_epoch'] or store.provider_execution.conflict(conn,row['task_id']):raise ValueError('Task attempt changed or another execution is active')
         if spec.get('quality_gate'):raise ValueError('Use the workflow quality gate to record an explicit verdict')
+        gates=quality_gate_rows(store,conn,row,task) if complete_quality else []
         attempt=task['attempt']
         if task['status']=='pending':store.transition_in(conn,row['task_id'],'start',expected_attempt=attempt);attempt+=1
         artifact='Reviewed staged patch '+receipt['patch_sha256'][:16]
         task_status=store.transition_in(conn,row['task_id'],'submit',result,artifact=artifact,expected_attempt=attempt)
+        if gates:
+            if task_status!='done':raise ValueError('Implementation was not completed; quality gates cannot be accepted')
+            for gate in gates:
+                note=('Owner accepted the independent review: '+receipt['human_review_note']
+                      if gate['step_key']=='review' else 'Verified offline test receipts: '+', '.join(evidence))
+                store.transition_in(conn,gate['id'],'start',expected_attempt=gate['attempt'])
+                store.transition_in(conn,gate['id'],'submit',note,artifact=artifact,verdict='pass',expected_attempt=gate['attempt']+1)
         store.event(conn,row['run_id'],row['task_id'],'worktree_owner_recorded',{'job_id':jid,'patch_sha256':receipt['patch_sha256'],'staged':True,'commit_created':False,'pushed':False,'verified_application':True})
-    return {'task_status':task_status,'task_id':row['task_id']}
+    return {'task_status':task_status,'task_id':row['task_id'],'quality_gates_recorded':len(gates)}
