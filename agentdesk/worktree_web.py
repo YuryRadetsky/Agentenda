@@ -1,0 +1,180 @@
+"""Loopback-only worktree journey; source paths come from the project registry."""
+from __future__ import annotations
+import os
+import threading
+from pathlib import Path
+from . import worktrees,worktree_runner,worktree_bindings as bindings,worktree_reviewer,worktree_tests,worktree_adoption
+from .provider_transport import discover
+
+class WorktreeWeb:
+    def __init__(self,store,storage=None,discovery=discover):
+        self.store=store
+        # A recovered database must never inherit the original machine's
+        # unbound or bound worktree jobs from the global default directory.
+        if storage is None:
+            with store.connection() as conn:recovered=conn.execute("SELECT 1 FROM settings WHERE key='recovery_fence'").fetchone()
+            storage=store.path.with_name(store.path.name+".isolated-worktrees") if recovered else worktrees.default_root()
+        self.storage=Path(storage);self.discovery=discovery
+        self.lock=threading.Lock();self.thread=None;self.active=None;self.stop_event=None;self.start_errors={}
+    def projects(self):
+        with self.store.connection() as conn:
+            return [dict(r) for r in conn.execute('SELECT id,name,path FROM projects WHERE path IS NOT NULL ORDER BY name,id')]
+    def source(self,project_id):
+        with self.store.connection() as conn:
+            row=conn.execute('SELECT path FROM projects WHERE id=?',(project_id,)).fetchone()
+        if row is None or not row['path']:raise ValueError('Choose a registered folder-backed project')
+        return row['path']
+    def record(self,jid):
+        record,_,_=worktrees.load(self.storage,jid)
+        if not any(p['path']==record['plan']['manifest']['repository'] for p in self.projects()):raise ValueError('The source project is no longer registered')
+        return record
+    def jobs(self):
+        if not self.storage.exists():return []
+        root=worktrees.private_root(self.storage);result=[]
+        candidates=[]
+        with os.scandir(root) as entries:
+            for i,entry in enumerate(entries):
+                if i>=1000:break
+                if not worktrees.JOB.fullmatch(entry.name) or not entry.is_dir(follow_symlinks=False):continue
+                try:candidates.append((entry.stat(follow_symlinks=False).st_mtime,entry.name))
+                except OSError:continue
+        for _,name in sorted(candidates,reverse=True)[:100]:
+            p=root/name
+            try:
+                rec=self.record(p.name);s=worktree_runner.status(self.storage,p.name);bound=bindings.row(self.store,p.name);adoption=worktree_adoption.status(self.storage,p.name)
+                result.append({'binding_status':bound['status'] if bound else None,'adoption_status':adoption['status'],'id':p.name,'repository':rec['plan']['manifest']['repository'],'commit':rec['plan']['manifest']['commit'],'status':s['status'],'workspace':rec['workspace']})
+            except (ValueError,OSError):continue
+        return result
+    def start(self,jid,brief,expected,timeout):
+        self.record(jid)
+        with self.lock:
+            if self.thread and self.thread.is_alive():raise ValueError('An isolated Codex execution is already active')
+            ctx=bindings.get_context(self.store,jid)
+            plan=worktree_runner.preview_run(self.storage,jid,brief,timeout,self.discovery,ctx)
+            if plan['fingerprint']!=expected:raise ValueError('Execution plan changed; review before approving')
+            if ctx is not None:
+                bound=bindings.begin(self.store,jid)
+                if bound!=ctx:bindings.finish(self.store,jid,'failed');raise ValueError('Workflow context changed before launch')
+            self.active=jid;self.stop_event=threading.Event();self.start_errors.pop(jid,None)
+            def worker():
+                try:
+                    result=worktree_runner.execute(self.storage,jid,brief,expected,timeout,self.discovery,self.stop_event,ctx,(lambda:bindings.current(self.store,jid)) if ctx else None)
+                    if ctx:bindings.finish(self.store,jid,result['status'])
+                except (ValueError,OSError):
+                    if ctx:bindings.finish(self.store,jid,'failed')
+                    with self.lock:self.start_errors[jid]="Execution could not start; review a fresh plan"
+                finally:
+                    with self.lock:self.active=None
+            self.thread=threading.Thread(target=worker,daemon=True,name='agentdesk-worktree');self.thread.start()
+        return {'id':jid,'status':'starting'}
+    def stop(self):
+        with self.lock:
+            jid=self.active;thread=self.thread
+            if self.stop_event:self.stop_event.set()
+        if jid:
+            try:worktree_runner.cancel(self.storage,jid)
+            except (ValueError,OSError):pass
+        if thread and thread.is_alive():thread.join(timeout=3)
+    def action(self,action,body):
+        if action=='projects' and not body:return {'projects':self.projects(),'jobs':self.jobs()}
+        if action=='record-task-result' and set(body)=={'id','report'}:
+            self.record(body['id']);return worktree_adoption.record_task_result(self.store,self.storage,body['id'],body['report'])
+        if action=='adoption-status' and set(body)=={'id'}:
+            self.record(body['id']);return worktree_adoption.status(self.storage,body['id'])
+        if action in ('adoption-preview','adoption-apply'):
+            required={'id','sha','note','allow_unverified'}|({'expected'} if action=='adoption-apply' else set())
+            if set(body)!=required:raise ValueError('Invalid adoption request')
+            jid=body['id'];self.record(jid)
+            params=(self.store,self.storage,jid,body['sha'],body['note'],body['allow_unverified'])
+            if action=='adoption-preview':return worktree_adoption.preview(*params)
+            with self.lock:
+                if self.thread and self.thread.is_alive():raise ValueError('Wait until isolated execution and checks finish')
+                return worktree_adoption.apply(*params,body['expected'])
+        if action=='test-options' and set(body)=={'id'}:
+            self.record(body['id']);return {'options':worktree_tests.options(self.storage,body['id'])}
+        if action in ('test-preview','test-status') and set(body)=={'id','sha','kind'}:
+            self.record(body['id'])
+            if action=='test-preview':return worktree_tests.preview(self.storage,body['id'],body['sha'],body['kind'],self.discovery)
+            result=worktree_tests.status(self.storage,body['id'],body['sha'],body['kind'])
+            with self.lock:
+                error=self.start_errors.get(('test',body['id'],body['sha'],body['kind']))
+            if error and result['status']=='not_started':result.update(status='failed_to_start',error=error)
+            return result
+        if action=='test-run' and set(body)=={'id','sha','kind','expected'}:
+            jid=body['id'];sha=body['sha'];kind=body['kind'];expected=body['expected'];self.record(jid)
+            with self.lock:
+                if self.thread and self.thread.is_alive():raise ValueError('An isolated execution is already active')
+                plan=worktree_tests.preview(self.storage,jid,sha,kind,self.discovery)
+                if plan['fingerprint']!=expected:raise ValueError('Test plan changed; approve it again')
+                self.active=jid;self.stop_event=threading.Event();key=('test',jid,sha,kind);self.start_errors.pop(key,None)
+                def worker():
+                    try:worktree_tests.execute(self.storage,jid,sha,kind,expected,self.discovery,self.stop_event)
+                    except (ValueError,OSError):
+                        with self.lock:self.start_errors[key]='Test could not start; review a fresh plan'
+                    finally:
+                        with self.lock:self.active=None
+                self.thread=threading.Thread(target=worker,daemon=True,name='agentdesk-offline-tests');self.thread.start()
+            return {'id':jid,'status':'starting'}
+        if action=='reviewer-preview' and set(body)=={'id','sha'}:
+            self.record(body['id']);return worktree_reviewer.preview(self.storage,body['id'],body['sha'],self.discovery)
+        if action=='reviewer-status' and set(body)=={'id','sha'}:
+            self.record(body['id']);result=worktree_reviewer.status(self.storage,body['id'],body['sha'])
+            with self.lock:error=self.start_errors.get(('reviewer',body['id'],body['sha']))
+            if error and result['status']=='not_started':result.update(status='failed_to_start',error=error)
+            return result
+        if action=='reviewer-run' and set(body)=={'id','sha','expected'}:
+            jid=body['id'];sha=body['sha'];expected=body['expected'];self.record(jid)
+            with self.lock:
+                if self.thread and self.thread.is_alive():raise ValueError('An isolated Codex execution is already active')
+                plan=worktree_reviewer.preview(self.storage,jid,sha,self.discovery)
+                if plan['fingerprint']!=expected:raise ValueError('Review plan changed; approve it again')
+                self.active=jid;self.stop_event=threading.Event();key=('reviewer',jid,sha);self.start_errors.pop(key,None)
+                def worker():
+                    try:worktree_reviewer.execute(self.storage,jid,sha,expected,self.discovery,self.stop_event)
+                    except (ValueError,OSError):
+                        with self.lock:self.start_errors[key]='Review could not start; review a fresh plan'
+                    finally:
+                        with self.lock:self.active=None
+                self.thread=threading.Thread(target=worker,daemon=True,name='agentdesk-independent-review');self.thread.start()
+            return {'id':jid,'status':'starting'}
+        if action in ('export','apply-preview') and set(body)=={'id','expected'}:
+            jid=body['id'];self.record(jid)
+            if worktree_runner.status(self.storage,jid)['status'] in ('running','initializing','interrupted_unknown'):raise ValueError('Wait until execution has stopped')
+            return worktrees.export_patch(self.storage,jid,body['expected']) if action=='export' else worktrees.apply_preview(self.storage,jid,body['expected'])
+        if action=='task-info' and set(body)=={'task_id'}:
+            with self.store.connection() as conn:
+                task,epoch=self.store._active_epoch(conn,body['task_id']);import json
+                spec=json.loads(task['spec']);roles=[];info=None
+                for role in spec['roles']:
+                    try:ctx=bindings.context(self.store,conn,task['id'],role)
+                    except ValueError:continue
+                    roles.append(role);info=ctx
+                if not roles:raise ValueError('No verified Codex role is registered for this task and project')
+                run=conn.execute('SELECT title,snapshot,workflow_id FROM runs WHERE id=?',(task['run_id'],)).fetchone();goal=json.loads(run['snapshot']).get('orchestration') or {}
+                brief='\n'.join(x for x in (goal.get('goal') or run['title'],spec['title'],spec['deliverable'],('Ограничения: '+goal['constraints']) if goal.get('constraints') else '') if x)[:1600]
+                return {'task_id':task['id'],'run_id':task['run_id'],'title':spec['title'],'deliverable':spec['deliverable'],'brief':brief,'generated':bool(goal) or run['workflow_id']=='general-development','goal':goal.get('goal') or run['title'],'constraints':goal.get('constraints') or '', 'roles':roles,'project':info['project'],'task_epoch':epoch}
+        if action=='task-preview' and set(body)=={'task_id','role'}:return bindings.preview(self.store,body['task_id'],body['role'])
+        if action=='task-prepare' and set(body)=={'task_id','role','expected'}:return bindings.prepare(self.store,body['task_id'],body['role'],body['expected'],self.storage)
+        if action=='recover' and set(body)=={'id'}:
+            jid=body['id'];self.record(jid);result=worktree_runner.recover(self.storage,jid);bindings.finish(self.store,jid,'failed');return result
+        if action=='release' and set(body)=={'id'}:
+            if worktree_runner.status(self.storage,body['id'])['status'] in ('running','initializing','interrupted_unknown'):raise ValueError('Wait until execution is stopped')
+            return bindings.release(self.store,body['id'])
+        if action=='preview' and set(body)=={'project_id'}:return worktrees.preview(self.source(body['project_id']))
+        if action=='prepare' and set(body)=={'project_id','expected'}:return worktrees.prepare(self.source(body['project_id']),body['expected'],self.storage)
+        if action in ('status','inspect','cancel') and set(body)=={'id'}:
+            jid=body['id'];self.record(jid)
+            if action=='status':
+                result=worktree_runner.status(self.storage,jid);binding=bindings.row(self.store,jid)
+                if binding:result['binding']={k:binding[k] for k in ('task_id','run_id','role','status')}
+                with self.lock:
+                    if jid in self.start_errors and result['status']=='prepared':result.update(status='failed_to_start',error=self.start_errors[jid])
+                    elif self.active==jid and result['status']=='prepared':result['status']='starting'
+                return result
+            if action=='cancel':return worktree_runner.cancel(self.storage,jid)
+            if worktree_runner.status(self.storage,jid)['status'] in ('running','initializing','interrupted_unknown'):raise ValueError('Wait for a confirmed terminal state before reviewing changes')
+            return worktrees.inspect(self.storage,jid)
+        if action=='run-preview' and set(body)=={'id','brief','timeout'}:
+            self.record(body['id']);return worktree_runner.preview_run(self.storage,body['id'],body['brief'],body['timeout'],self.discovery,bindings.get_context(self.store,body['id']))
+        if action=='run' and set(body)=={'id','brief','timeout','expected'}:return self.start(body['id'],body['brief'],body['expected'],body['timeout'])
+        raise ValueError('Invalid worktree request')

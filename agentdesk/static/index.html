@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="agentdesk-token" content="__CSRF_TOKEN__">
+<title>Agentenda — Рабочее пространство</title>
+<link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/navigation.css">
+<link rel="stylesheet" href="/managed.css">
+<script src="/i18n-en.js" defer></script>
+<script src="/i18n.js" defer></script>
+<script src="/app.js" defer></script>
+</head>
+<body>
+<div class="shell">
+<aside class="sidebar" id="workspace-nav">
+ <div class="brand">
+  <svg class="brand-mark" viewBox="0 0 42 42" width="40" height="40" aria-hidden="true">
+   <g fill="none" stroke="currentColor" stroke-width="2.25" stroke-linejoin="round">
+    <path d="M3 32 17 6h7l15 26h-8L20 13 10 32Z"/>
+    <path d="M14 32 20 21 27 32Z" fill="#c36b49" stroke="none"/>
+   </g>
+  </svg>
+  <div class="brand-copy">Agentenda<span class="brand-tagline" data-i18n-skip aria-label="Your AI agents. One workspace.">Your AI agents.<br>One workspace.</span></div>
+ </div>
+ <div class="nav-caption">Мониторинг</div>
+ <nav id="nav" aria-label="Основная навигация">
+  <button data-page="live" class="nav active" aria-current="page"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M4.6 12h3l2.2-4.1 3.2 8.2 2.2-4.1h4.2"/></svg></span>Работа сейчас <span id="live-count" class="nav-count">–</span></button>
+  <button data-page="activity" class="nav"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 11.5a7.5 7.5 0 1 1 1.8 5.1M4.5 6.5v5h5M12 8v4.5l3 1.8"/></svg></span>История</button>
+  <div class="nav-caption nav-divider">Управление</div>
+  <button data-page="overview" class="nav"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m7.5 9 1.4 1.4 2.4-2.7M13 9.5h3.5M7.5 15h1.8M13 15h3.5"/></svg></span>Задачи</button>
+  <button data-page="projects" class="nav"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2H10l2 2h6.5a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg></span>Проекты</button>
+  <button data-page="agents" class="nav"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="8" r="3"/><path d="M4.5 18v-1.6a4 4 0 0 1 4-4h3a4 4 0 0 1 4 4V18M16 5.3a3 3 0 0 1 0 5.4M17.5 13.2a4 4 0 0 1 2 3.4V18"/></svg></span>Агенты <span id="agent-count" class="nav-count">–</span></button>
+  <button data-page="settings" class="nav"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M10 3h4l.6 2.4 1.8 1 2.4-.7 2 3.5-1.8 1.7v2.2l1.8 1.7-2 3.5-2.4-.7-1.8 1L14 21h-4l-.6-2.4-1.8-1-2.4.7-2-3.5L5 13.1v-2.2L3.2 9.2l2-3.5 2.4.7 1.8-1z"/></svg></span>Настройки</button>
+ </nav>
+ <label class="theme-switch">
+  <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17Z" fill="currentColor"/></svg>
+  <select id="desk-theme" aria-label="Тема оформления">
+   <option value="system">Как в системе</option>
+   <option value="light">Светлая</option>
+   <option value="dark">Тёмная</option>
+  </select>
+ </label>
+ <label class="locale-selector" data-i18n-skip><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg><select data-desk-language aria-label="Language"><option value="en">English</option><option value="ru">Русский</option></select></label>
+ <div class="side-bottom"><div class="local-status"><span class="green-dot"></span><div>Данные на этом Mac<small>Внешние вызовы по согласию</small></div></div><span class="version">Agentenda · v0.1 alpha.29</span></div>
+</aside>
+<div class="main">
+ <header><div class="breadcrumb"><button type="button" id="toggle-nav" aria-controls="workspace-nav" aria-label="Свернуть меню" aria-expanded="true"><svg class="workspace-icon" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.45" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="3"/><path d="M8 3v14"/></svg></button><span>Рабочее пространство</span><svg class="slash" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><strong id="crumb">Работа сейчас</strong></div><div class="top-actions">
+  <button id="desk-search" type="button" aria-label="Поиск" aria-haspopup="dialog" aria-keyshortcuts="Meta+k Control+k">
+   <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path stroke-linecap="round" d="m16 16 5 5"/></svg>
+   <span>Поиск</span><kbd aria-hidden="true">⌘ K</kbd>
+  </button>
+  <button class="primary" id="new-run" aria-haspopup="dialog"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>Новая задача</button></div></header>
+ <main id="content" class="content"><div class="placeholder">Загрузка рабочего пространства…</div></main>
+ <footer>Agentenda <span>·</span> Управление AI-командой <span>·</span> Вызовы по согласованию <span aria-hidden="true">·</span><span class="creator-credit" data-i18n-skip>Created by Yury Radetsky</span></footer>
+</div>
+</div>
+<dialog id="modal" aria-labelledby="modal-title"><form id="modal-form"><div class="modal-head"><h2 id="modal-title"></h2><button type="button" class="icon-btn" id="close-modal" aria-label="Закрыть">×</button></div><div id="modal-body" class="form-body"></div><div id="modal-error" class="error"></div><div class="modal-actions"><button type="button" class="secondary" id="cancel-modal">Отмена</button><button type="submit" class="primary" id="submit-modal">Продолжить</button></div></form></dialog>
+<div id="toast" class="toast" role="status"></div>
+</body></html>

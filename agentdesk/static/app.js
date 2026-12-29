@@ -1,0 +1,1251 @@
+"use strict";
+const $=q=>document.querySelector(q);
+const token=$('meta[name="agentdesk-token"]').content;
+let data=null,stateFingerprint="",page="live",activeRun=null,modalAction=null,searchText="",providerFilter="all",scopeFilter="all",effectiveProject="",registryReport=null,registryLoading=false,toastTimer;
+const labels={overview:DeskI18n.t("Задачи"),agents:DeskI18n.t("Агенты"),projects:DeskI18n.t("Проекты"),workflows:DeskI18n.t("Шаблоны процессов"),activity:DeskI18n.t("История"),live:DeskI18n.t("Работа сейчас"),settings:DeskI18n.t("Настройки")};
+const statuses={pending:[DeskI18n.t("Ожидает"),""],ready:[DeskI18n.t("Готово к запуску"),"purple"],running:[DeskI18n.t("Отмечена в работе"),"purple"],awaiting_approval:[DeskI18n.t("Нужно согласование"),"amber"],done:[DeskI18n.t("Завершено"),"green"],failed:[DeskI18n.t("Ошибка"),"red"],cancelled:[DeskI18n.t("Отменено"),"red"],skipped:[DeskI18n.t("Пропущено"),""]};
+const eventLabels={run_created:DeskI18n.t("Создан процесс"),local_draft_adopted:DeskI18n.t("Черновик передан в процесс"),local_execution_planned:DeskI18n.t("Локальный план"),local_execution_queued:DeskI18n.t("Локальный вызов в очереди"),local_execution_running:DeskI18n.t("Ollama выполняет задачу"),local_execution_succeeded:DeskI18n.t("Локальный черновик готов"),local_execution_failed:DeskI18n.t("Ошибка локального вызова"),local_execution_cancel_requested:DeskI18n.t("Запрос отмены Ollama"),local_execution_cancelled:DeskI18n.t("Локальный вызов отменен"),orchestration_created:DeskI18n.t("Создан план по цели"),rework_reset:DeskI18n.t("Сброшена проверка после доработки"),rework:DeskI18n.t("Возврат результата на доработку"),handoff_prepared:DeskI18n.t("Подготовлен черновик"),dynamic_proposed:DeskI18n.t("Предложен временный агент"),dynamic_approved:DeskI18n.t("Роль утверждена"),dynamic_rejected:DeskI18n.t("Роль отклонена"),dynamic_retired:DeskI18n.t("Роль закрыта"),dynamic_completed:DeskI18n.t("Результат специалиста записан"),execution_planned:DeskI18n.t("План симуляции"),execution_queued:DeskI18n.t("Симуляция в очереди"),execution_running:DeskI18n.t("Симуляция запущена"),execution_retry:DeskI18n.t("Повтор симуляции"),execution_failed:DeskI18n.t("Симуляция не удалась"),execution_cancelled:DeskI18n.t("Симуляция отменена"),execution_succeeded:DeskI18n.t("Симуляция завершена"),mcp_reported:DeskI18n.t("Отчет MCP (не проверен)")};
+const actions={rework:DeskI18n.t("Вернуть на доработку"),start:DeskI18n.t("Отметить начатой"),submit:DeskI18n.t("Записать результат"),approve:DeskI18n.t("Утвердить"),reject:DeskI18n.t("На доработку"),fail:DeskI18n.t("Ошибка"),retry:DeskI18n.t("Повторить"),cancel:DeskI18n.t("Отменить"),skip:DeskI18n.t("Пропустить")};
+function el(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n;}
+function put(parent,...children){for(const node of children)if(node)parent.append(node);return parent;}
+function btn(text,cls,fn){const b=el("button",cls,text);b.type="button";b.addEventListener("click",fn);return b;}
+function labelFrame(cls,text){return put(el("span",cls),el("span","frame-label",String(text)));}
+function pill(text,style=""){return labelFrame("pill "+style,text);}
+function stepDisc(stage){return labelFrame("step-disc",String(stage).padStart(2,"0"));}
+function section(title,other){return put(el("div","section-title"),el("h2","",title),other);}
+function headline(title,sub){return put(el("div","page-heading"),el("h1","page-title",title),el("p","sub",sub));}
+function project(id){return data.projects.find(p=>p.id===id);}
+function timeLabel(value){if(!value)return "";const d=new Date(value);return Number.isNaN(d.getTime())?value:d.toLocaleString(DeskI18n.locale,{dateStyle:"short",timeStyle:"short"});}
+function taskState(t){return t.status==="pending"&&t.ready?"ready":t.status;}
+function toast(message,error=false){const box=$("#toast");box.textContent=message;box.className="toast show"+(error?" error-toast":"");clearTimeout(toastTimer);toastTimer=setTimeout(()=>box.className="toast",3400);}
+async function api(url,body){const options=body===undefined?{headers:{"X-AgentDesk-Token":token}}:{method:"POST",headers:{"Content-Type":"application/json","X-AgentDesk-Token":token},body:JSON.stringify(body)};const res=await fetch(url,options);const value=await res.json();if(!res.ok)throw Error(value.error||DeskI18n.t("Ошибка запроса"));return value;}
+// Localize only system-owned catalog and plan fields. Identifiers, goals and reports remain unchanged.
+function localizedState(next){
+ if(DeskI18n.language!=="en")return next;
+ return {...next,
+   runs:next.runs.map(r=>{
+     if(!r.orchestration&&r.workflow_id!=="general-development")return r;
+     return {...r,orchestration:r.orchestration?{...r.orchestration,kind_label:DeskI18n.t(r.orchestration.kind_label)}:r.orchestration,
+       tasks:r.tasks.map(t=>({...t,spec:{...t.spec,title:DeskI18n.t(t.spec.title),deliverable:DeskI18n.t(t.spec.deliverable)}}))};
+   }),
+   workflows:next.workflows.map(w=>w.id==="general-development"?{...w,name:DeskI18n.t(w.name),steps:w.steps.map(s=>({...s,title:DeskI18n.t(s.title),deliverable:DeskI18n.t(s.deliverable)}))}:w),
+   builtin_roles:(next.builtin_roles||[]).map(a=>({...a,title:DeskI18n.t(a.title),description:DeskI18n.t(a.description)}))
+ };
+}
+function displayTaskTitle(runId,taskId,fallback){const r=data?.runs.find(r=>r.id===runId),task=r?.tasks.find(t=>t.id===taskId);return task?.spec.title||fallback;}
+async function refresh({passive=false}={}){
+    const next=await api("/api/state"),compare={...next,project_discovery:{...(next.project_discovery||{}),checked_at:null,new:0}};
+    const sig=JSON.stringify(compare),changed=sig!==stateFingerprint;
+    data=localizedState(next);stateFingerprint=sig;$("#agent-count").textContent=data.agents.length+(data.workspace_agents||[]).length;$("#agent-count").title=DeskI18n.t("Определения в реестре и дополнительных каталогах, не запущенные агенты");
+    if(!activeRun&&data.runs.length)activeRun=data.runs[0].id;
+    if(changed||!$("#content").firstElementChild){if(passive&&document.activeElement?.matches("#content input,#content select,#content textarea")&&!$("#modal").open){stateFingerprint="";}else render();}
+    else if(page==="projects"){const t=$("#discovery-checked");if(t)t.textContent=discoveryLabel(data.project_discovery||{});}
+}
+function go(target,{fromHistory=false}={}){
+    if(!data||!Object.hasOwn(labels,target))return;
+    if(!fromHistory&&(page!==target||revealTeam||["#team","#graph","#timeline"].includes(location.hash)))history.pushState({page:target},"","#"+target);
+    document.title=labels[target]+" — Agentenda";
+    page=target;
+    for(const b of document.querySelectorAll(".nav")){const active=b.dataset.page===target||(target==="workflows"&&b.dataset.page==="overview");b.classList.toggle("active",active);if(active)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");}$("#crumb").textContent=labels[target];render();window.scrollTo(0,0);if(target==="agents"&&!registryReport&&!registryLoading)loadDoctor();if(target==="live"){loadLive();loadLifecycle();loadManagedLive();}if(target==="activity")loadHistory();}
+function field(title,input){return put(el("label"),el("span","",title),input);}
+function input(name,value="",placeholder=""){const i=el("input");i.name=name;i.value=value;i.placeholder=placeholder;return i;}
+function choice(name,options,value){const s=el("select");s.name=name;for(const [id,title] of options){const o=el("option","",title);o.value=id;s.append(o);}if(value)s.value=value;return s;}
+function modal(title,fields,submitText,fn){$("#modal-title").textContent=title;$("#modal-body").replaceChildren(...fields.filter(Boolean));$("#modal-error").textContent="";$("#submit-modal").textContent=submitText;modalAction=fn;$("#modal").showModal();$("#modal").scrollTop=0;
+    $("#modal-body").querySelector("input:not([type=hidden]):enabled,textarea:enabled,select:enabled")?.focus({preventScroll:true});}
+function closeModal(){if($("#modal").open)$("#modal").close();}
+$("#modal").setAttribute("aria-labelledby","modal-title");
+$("#modal-error").setAttribute("role","alert");
+$("#close-modal").onclick=closeModal;$("#cancel-modal").onclick=closeModal;
+$("#modal-form").onsubmit=async ev=>{ev.preventDefault();const button=$("#submit-modal");const caption=button.textContent;button.disabled=true;$("#modal-error").textContent="";try{const info=Object.fromEntries(new FormData(ev.currentTarget));if(info.mode==="local")button.textContent=DeskI18n.t("MiMo предлагает роль…");const after=await modalAction(info);closeModal();await refresh();toast(info.goal&&info.kind?DeskI18n.t("Предварительный план готов"):DeskI18n.t("Изменения сохранены"));if(typeof after==="function")after();}catch(err){$("#modal-error").textContent=err.message;}finally{button.disabled=false;if(button.textContent===DeskI18n.t("MiMo предлагает роль…"))button.textContent=caption;}};
+function createRun(projectId,workflowId){
+    if(!data.projects.length){
+        const name=input("name","",DeskI18n.t("Например, мой первый проект"));name.required=true;
+        const folderButton=btn(DeskI18n.t("Добавить существующую папку"),"secondary",()=>{closeModal();go("projects");addWorkspaceFolder(true);});
+        modal(DeskI18n.t("Первый проект"),[el("p","sub",DeskI18n.t("Добавь проект, чтобы создать процесс. Виртуальный вариант не создает файлов или папок.")),field(DeskI18n.t("Название виртуального проекта"),name),folderButton],DeskI18n.t("Создать виртуальный"),async f=>{const r=await api("/api/projects",f);return ()=>createRun(r.project_id,workflowId);});return;
+    }
+    const p=choice("project_id",data.projects.map(x=>[x.id,x.name]),projectId);
+    const w=choice("workflow_id",data.workflows.map(x=>[x.id,x.name]),workflowId);
+    const title=input("title","",DeskI18n.t("Например, новая версия приложения"));title.required=true;title.maxLength=180;
+    modal(DeskI18n.t("Новый процесс"),[btn(DeskI18n.t("Подобрать команду по цели"),"secondary",()=>{const id=p.value;closeModal();createPlan(id);}),field(DeskI18n.t("Проект"),p),field(DeskI18n.t("Шаблон процесса"),w),field(DeskI18n.t("Название процесса"),title),el("p","sub",DeskI18n.t("Создается локальный план. Агент не запускается автоматически."))],DeskI18n.t("Создать"),async fields=>{const r=await api("/api/runs",fields);activeRun=r.run_id;go("overview");});
+}
+const planAvailability={manual:DeskI18n.t("Ручная работа"),owner:DeskI18n.t("Решение владельца"),registered:DeskI18n.t("Роль подключена"),registry_unverified:DeskI18n.t("Проверим перед запуском"),catalog_only:DeskI18n.t("Текстовая роль из каталога"),registration_missing:DeskI18n.t("Роль не подключена"),definition_changed:DeskI18n.t("Определение изменилось"),missing_definition:DeskI18n.t("Нет подходящей роли")};
+function planAssignment(a){return (a.provider==="manual"?DeskI18n.t("Ручная роль"):a.provider==="claude"?"Claude Code":"Codex")+" / "+a.role;}
+function planSteps(steps){
+    const list=el("div","plan-steps");
+    for(const step of steps){const a=step.assignment;list.append(put(el("div","plan-step"),stepDisc(step.stage),put(el("div","plan-step-body"),el("strong","",DeskI18n.t(step.title)),el("span","task-meta",planAssignment(a)),el("span","task-info",DeskI18n.t(step.deliverable)),put(el("div","tags"),pill(planAvailability[a.availability]||a.availability),step.quality_gate?pill(DeskI18n.t("Обязательный вердикт"),"amber"):null,step.approval?pill(DeskI18n.t("Согласование"),"amber"):null),el("span","mini",step.dependencies.length?DeskI18n.t("После: ")+steps.filter(s=>step.dependencies.includes(s.key)).map(s=>DeskI18n.t(s.title)).join(" + "):DeskI18n.t("Начальный этап")))));}
+    return list;
+}
+function advancedFields(...fields){return put(el("details","role-details"),el("summary","",DeskI18n.t("Дополнительные настройки")),put(el("div","manual-fields"),...fields));}
+function recommendedProvider(projectId){const path=project(projectId)?.path;if(!path)return "manual";const providers=new Set([...data.agents,...(data.workspace_agents||[])].filter(a=>!a.scope||a.scope===path).map(a=>a.provider));return providers.size>1?"either":providers.size===1?[...providers][0]:"manual";}
+function createPlan(projectId,initial={}){
+    if(!data.projects.length){createRun(projectId);return;}
+    const selected=projectId||initial.project_id||data.runs.find(r=>r.id===activeRun)?.project_id||data.projects[0].id;
+    const p=choice("project_id",data.projects.map(x=>[x.id,x.name]),selected);
+    const goal=el("textarea");goal.name="goal";goal.required=true;goal.maxLength=1200;goal.value=initial.goal||"";goal.placeholder=DeskI18n.t("Например: добавь восстановление подписки и проверь ошибки");
+    const kind=choice("kind",[["auto",DeskI18n.t("Подобрать автоматически")],["development",DeskI18n.t("Разработка")],["debug",DeskI18n.t("Диагностика")],["design",DeskI18n.t("Дизайн")],["research",DeskI18n.t("Исследование")]],initial.kind||"auto");
+    const provider=choice("provider",[["codex","Codex"],["either",DeskI18n.t("Любая доступная роль")],["claude","Claude Code"],["manual",DeskI18n.t("Без облачных агентов")]],initial.provider||recommendedProvider(p.value));
+    const constraints=el("textarea");constraints.name="constraints";constraints.maxLength=1000;constraints.value=initial.constraints||"";constraints.placeholder=DeskI18n.t("Например: без платных API, не менять архитектуру");
+    let customized=!!initial.provider;provider.onchange=()=>{customized=true;};const mode=el("p","sub");
+    function updateMode(){if(!customized)provider.value=recommendedProvider(p.value);mode.textContent=project(p.value)?.path?DeskI18n.t("Подберем роли из каталога, покажем план и проверки. Никаких запусков до согласования."):DeskI18n.t("Можно подготовить план и локальные черновики без облачных моделей.");}
+    p.onchange=updateMode;updateMode();
+    modal(DeskI18n.t("Новая задача"),[field(DeskI18n.t("Проект"),p),field(DeskI18n.t("Что нужно сделать?"),goal),mode,advancedFields(field(DeskI18n.t("Тип задачи"),kind),field(DeskI18n.t("Предпочитаемый агент"),provider),field(DeskI18n.t("Ограничения (необязательно)"),constraints)),btn(DeskI18n.t("Использовать готовый шаблон"),"secondary",()=>{const id=p.value;closeModal();createRun(id);})],DeskI18n.t("Подобрать команду"),async f=>{const report=await api("/api/orchestration/preview",f);return ()=>showPlan(report,f);});
+}
+function showPlan(report,fields){
+    const p=report.plan,assigned=p.steps.filter(s=>s.assignment.provider!=="manual"),ready=assigned.filter(s=>["registered","catalog_only"].includes(s.assignment.availability)).length;
+    const summary=put(el("div","plan-summary"),el("strong","",DeskI18n.t(p.kind_label)+" · "+p.project_name),el("p","task-info",p.goal),el("span","mini",p.steps.length+DeskI18n.t(" этапов · ")+ready+DeskI18n.t(" ролей для подготовки запроса · 2 проверки после результата")));
+    const note=p.requested_kind==="auto"?(p.classifier_matches.length===1?DeskI18n.t("Тип задачи подобран по цели."):DeskI18n.t("Предложен универсальный план разработки.")):DeskI18n.t("Тип задачи выбран вручную.");
+    modal(DeskI18n.t("Предлагаемый план работы"),[summary,el("p","sub",note),planSteps(p.steps),el("div","warn-box",ready<assigned.length||project(p.project_id)?.path&&ready===0?DeskI18n.t("Не все роли готовы к запуску. Этап можно выполнить вручную или подключить подходящего агента. Модель не запускается без твоего согласия."):DeskI18n.t("Ты принимаешь план и будешь согласовывать внешние запуски и результаты. Сейчас создается только задача.")),btn(DeskI18n.t("Изменить параметры"),"secondary",()=>{closeModal();createPlan(fields.project_id,fields);})],DeskI18n.t("Принять план и открыть задачу"),async()=>{const r=await api("/api/orchestration/create",{...fields,expected:report.fingerprint});activeRun=r.run_id;return ()=>go("overview");});
+}
+$("#new-run").onclick=()=>createPlan();
+for(const b of document.querySelectorAll(".nav"))b.onclick=()=>go(b.dataset.page);
+function progress(current,total){const p=el("progress");p.max=total||1;p.value=current;return put(el("div","progress"),p);}
+function metric(label,value,note){return put(el("div","stat"),el("div","stat-label",label),el("div","stat-value",String(value)),el("div","stat-note",note));}
+function runMeta(run){return (project(run.project_id)?.name||DeskI18n.t("Проект"))+" · "+run.complete+"/"+run.total+DeskI18n.t(" этапов");}
+function runList(){const c=el("div","card");if(!data.runs.length)return put(c,el("div","empty",DeskI18n.t("Нет запущенных процессов. Создай первый.")));for(const r of data.runs.slice(0,6)){let info=put(el("div"),el("div","run-title",r.title),el("div","run-meta",runMeta(r)),progress(r.complete,r.total));c.append(put(el("div","run-item"),info,btn(r.id===activeRun?DeskI18n.t("Открыт"):DeskI18n.t("Открыть"),"small-btn",()=>{activeRun=r.id;render();})));}return c;}
+function eventList(events,limit=15){const c=el("div","card");if(!events.length)return put(c,el("div","empty",DeskI18n.t("Пока нет событий.")));for(const e of events.slice(0,limit)){const run=data.runs.find(r=>r.id===e.run_id);const task=run?.tasks.find(t=>t.id===e.task_id);const title=(actions[e.action]||eventLabels[e.action]||e.action)+" · "+(task?.spec.title||run?.title||DeskI18n.t("Процесс"));const text=put(el("div"),el("strong","",title),el("small","",timeLabel(e.at)+(e.detail.note?" · "+e.detail.note.slice(0,150):"")));c.append(put(el("div","event"),el("span","event-marker"),text));}return c;}
+function actionTask(task,action){const needs=["submit","fail","reject","cancel","skip","rework"].includes(action);if(action==="approve"){modal(DeskI18n.t("Подтверждение владельца"),[el("p","sub",task.spec.title),el("div","task-result",task.result||DeskI18n.t("Нет отчета")),el("p","sub",DeskI18n.t("Утверждение откроет зависимые этапы."))],DeskI18n.t("Утвердить"),()=>api("/api/tasks/"+task.id+"/transition",{action,expected_attempt:task.attempt}));return;}if(needs){const area=el("textarea");area.name="result";area.required=true;area.maxLength=4000;area.placeholder=action==="submit"?DeskI18n.t("Что сделано и как проверено?"):DeskI18n.t("Причина");const fields=[field(action==="submit"?DeskI18n.t("Результат"):DeskI18n.t("Причина"),area)];if(action==="submit"){const artifact=input("artifact","",DeskI18n.t("Ожидается: ")+(task.spec.artifact||DeskI18n.t("путь или ссылка"))+DeskI18n.t(" (не проверяется)"));artifact.maxLength=500;fields.push(field(DeskI18n.t("Артефакт"),artifact));if(task.spec.quality_gate)fields.push(field(DeskI18n.t("Вердикт проверки"),choice("verdict",[["",DeskI18n.t("Выбери результат")],["pass",DeskI18n.t("Пройдено: доказательства в отчете")],["changes_required",DeskI18n.t("Не пройдено: требуется доработка")]])));}if(action==="rework")fields.unshift(el("div","warn-box",DeskI18n.t("Результат и обе проверки вернутся в очередь. Старые отчеты останутся в истории, старые MCP-подключения потеряют актуальность. Внешние агенты не останавливаются автоматически.")));modal(actions[action]+" · "+task.spec.title,fields,actions[action],f=>api("/api/tasks/"+task.id+"/transition",{action,expected_attempt:task.attempt,...f}));return;}api("/api/tasks/"+task.id+"/transition",{action,expected_attempt:task.attempt}).then(refresh).then(()=>toast(DeskI18n.t("Статус обновлен"))).catch(e=>toast(e.message,true));}
+async function loadDoctor(){registryLoading=true;try{registryReport=await api("/api/registry/preview");}catch(e){toast(e.message,true);}finally{registryLoading=false;if(page==="agents")render();}}
+function agentKey(a){return [a.scope,a.provider,a.name].join("|");}
+function doctorPanel(){const card=el("div","card");const r=registryReport;card.append(put(el("div","registry-head"),put(el("div"),el("h2","",DeskI18n.t("Состояние реестра")),el("p","sub",DeskI18n.t("Сверка файлов и путей регистрации, без запуска CLI."))),btn(registryLoading?DeskI18n.t("Проверка…"):DeskI18n.t("Проверить реестр"),"secondary",loadDoctor)));
+if(!r){card.append(el("p","sub",DeskI18n.t("Нажми «Проверить реестр» для диагностики.")));return card;}if(!r.configured){card.append(el("div","warn-box",DeskI18n.t("Источники реестра еще не настроены. Выполни импорт.")));return card;}
+const current=r.entries.filter(e=>e.status==="current").length,registered=r.entries.filter(e=>e.registration==="registered").length;
+card.append(put(el("div","registry-metrics"),pill(current+"/"+r.entries.length+DeskI18n.t(" актуальны"),current===r.entries.length?"green":"amber"),pill(registered+"/"+r.entries.length+DeskI18n.t(" зарегистрированы"),registered===r.entries.length?"green":"amber"),pill(r.changes.length+DeskI18n.t(" изменений"),r.changes.length?"amber":"green")));
+const cli=Object.entries(r.provider_tools||{}).map(([p,ok])=>p+": "+(ok?DeskI18n.t("CLI найден в PATH"):DeskI18n.t("CLI не найден в PATH"))).join("  ·  ");
+card.append(el("p","sub",cli+DeskI18n.t("; это не подтверждает доступ к модели или лимитам.")));
+for(const w of r.warnings||[])card.append(el("div","warn-box",w));
+for(const c of r.changes.slice(0,20))card.append(el("div","registry-change",c.provider+" / "+c.name+" · "+c.status));
+if(r.workflow_changed)card.append(el("div","warn-box",DeskI18n.t("FLOW.md изменился. Новые процессы получат свежую версию; текущие остаются прежними.")));
+if(r.project_changes&&(r.project_changes.added.length||r.project_changes.missing.length))card.append(el("div","mini",DeskI18n.t("Папки: +")+r.project_changes.added.length+DeskI18n.t(" / отсутствуют ")+r.project_changes.missing.length+DeskI18n.t(". История не удаляется.")));
+if(r.fingerprint&&!r.blocked&&(r.changes.length||r.workflow_changed||r.project_changes?.added.length))card.append(btn(DeskI18n.t("Обновить локальный реестр"),"primary",()=>modal(DeskI18n.t("Применить предварительный просмотр"),[el("p","sub",DeskI18n.t("Обновится только копия метаданных в Agentenda. Ни один файл Claude/Codex не будет изменен."))],DeskI18n.t("Применить"),async()=>{await api("/api/registry/refresh",{fingerprint:r.fingerprint});registryReport=null;return loadDoctor;})));
+return card;}
+function showHandoff(h){const m=h.manifest;const meta=put(el("div","handoff-meta"),pill(m.agent.provider+" / "+m.agent.role,"purple"),pill(m.agent.scope==="builtin"?DeskI18n.t("Встроенный шаблон"):m.agent.scope==="project"?"Project override":"Global","green"),pill("Preview · no execution","amber"));
+const prompt=el("textarea","prompt-area");prompt.readOnly=true;prompt.value=h.prompt;
+const fields=[meta,el("p","sub",DeskI18n.t("Манифест сохранен. Копирование не запускает Claude/Codex. Проверь актуальность конфигурации и разрешенную область работы перед передачей.")),prompt];
+if(h.attempt_changed||h.task_status&&!["pending","running"].includes(h.task_status))fields.unshift(el("div","warn-box",DeskI18n.t("Это исторический черновик; текущая попытка или статус задачи изменились.")));
+modal(DeskI18n.t("Готовое задание"),fields,DeskI18n.t("Копировать"),async()=>{if(!navigator.clipboard)throw Error(DeskI18n.t("Выдели текст и скопируй вручную"));await navigator.clipboard.writeText(h.prompt);});}
+function handoffTask(task,run){const projectInfo=project(run.project_id);const viable=[];
+if(run.workflow_id==="general-development")for(const role of task.spec.roles.filter(r=>!["owner","main-session"].includes(r)))viable.push(["manual|"+role,DeskI18n.t("Встроенный шаблон / ")+role]);
+for(const role of task.spec.roles){if(["owner","main-session"].includes(role))continue;for(const provider of ["claude","codex"]){if(task.spec.assignment&&(task.spec.assignment.provider!==provider||!["registry_unverified","registered"].includes(task.spec.assignment.availability)))continue;const list=data.agents.filter(a=>a.provider===provider&&a.name===role);const override=list.find(a=>a.scope&&a.scope===projectInfo?.path);const global=list.find(a=>!a.scope);if(override||global)viable.push([provider+"|"+role,provider+" / "+role+" · "+(override?"Project override":"Global")]);}}
+if(!viable.length){toast(DeskI18n.t("Нет совместимого определения для этой задачи"),true);return;}
+const recommendation=task.spec.assignment;const preferred=recommendation&&viable.some(v=>v[0]===recommendation.provider+"|"+recommendation.role)?recommendation.provider+"|"+recommendation.role:undefined;const select=choice("agent",viable,preferred),constraints=el("textarea");constraints.name="constraints";constraints.maxLength=2000;constraints.placeholder=DeskI18n.t("Например: не менять архитектуру, не запускать платные сервисы");
+modal(DeskI18n.t("Подготовить задание · ")+task.spec.title,[field(DeskI18n.t("Агент и провайдер"),select),field(DeskI18n.t("Дополнительные ограничения (необязательно)"),constraints),el("p","sub",DeskI18n.t("Сохранится неизменяемый черновик с результатами зависимостей и критериями. Статус задачи не изменится, модель не запустится."))],DeskI18n.t("Подготовить"),async fields=>{const [provider,role]=fields.agent.split("|");const h=await api("/api/tasks/"+task.id+"/handoff",{provider,role,constraints:fields.constraints});return ()=>showHandoff(h);});}
+async function openHandoff(id){try{showHandoff(await api("/api/handoffs/"+id));}catch(e){toast(e.message,true);}}
+const dynamicStatus={proposed:[DeskI18n.t("Предложен"),"amber"],approved:[DeskI18n.t("Утвержден"),"green"],rejected:[DeskI18n.t("Отклонен"),"red"],retired:[DeskI18n.t("Закрыт"),""],completed:[DeskI18n.t("Результат записан"),"green"]};
+function checkBox(name,label,checked,disabled=false){const c=el("input");c.type="checkbox";c.name=name;c.checked=checked;c.disabled=disabled;return put(el("label","cap-checkbox"),c,el("span","",label));}
+function proposeSpecialist(task,run,parent=null){
+    const parents=parent?[parent.name]:task.spec.roles.filter(r=>!["owner","main-session"].includes(r));
+    if(!parents.length){toast(DeskI18n.t("Нет назначенной роли, которая может предложить специалиста"),true);return;}
+    const source=choice("mode",[["local",DeskI18n.t("Локальный AI-планировщик (MiMo)")],["manual",DeskI18n.t("Описать роль вручную")]]);
+    const parentSelect=choice("parent_role",parents.map(r=>[r,r]));
+    const need=el("textarea");need.name="need";need.maxLength=500;need.placeholder=DeskI18n.t("Например, нужен специалист по доступности интерфейса");
+    const localBlock=field(DeskI18n.t("Недостающая компетенция (передается только локальной модели)"),need);
+    const role=input("name","","accessibility-reviewer");role.maxLength=48;
+    const desc=input("description","",DeskI18n.t("Специализация"));desc.maxLength=600;
+    const instructions=el("textarea");instructions.name="instructions";instructions.maxLength=2000;
+    const expected=input("expected_result","",DeskI18n.t("Список проверенных рекомендаций"));expected.maxLength=600;
+    const manualBlock=put(el("div","manual-fields"),field(DeskI18n.t("Уникальное имя роли"),role),field(DeskI18n.t("Описание роли"),desc),field(DeskI18n.t("Инструкции"),instructions),field(DeskI18n.t("Ожидаемый результат"),expected));
+    const budget=input("budget",parent?String(Math.min(parent.budget,500)):"1000");budget.type="number";budget.min="1";budget.max=parent?String(parent.budget):"2000";budget.required=true;
+    const possible=parent?parent.caps:["read_context","propose_result","propose_child"];
+    const checks=put(el("div","caps-box"),el("span","cap-label",DeskI18n.t("Возможности (проектный лимит, не разрешения исполнения)")),checkBox("cap_read",DeskI18n.t("Чтение переданного контекста"),possible.includes("read_context"),!possible.includes("read_context")),checkBox("cap_result",DeskI18n.t("Предложение результата"),possible.includes("propose_result"),!possible.includes("propose_result")),checkBox("cap_child",DeskI18n.t("Предложение дочерней роли"),false,!possible.includes("propose_child")));
+    function update(){const local=source.value==="local";localBlock.hidden=!local;manualBlock.hidden=local;need.required=local;for(const f of [role,desc,instructions,expected])f.required=!local;}
+    source.onchange=update;update();
+    modal(DeskI18n.t("Предложить временного специалиста"),[field(DeskI18n.t("Способ"),source),field(DeskI18n.t("Кто предлагает"),parentSelect),localBlock,manualBlock,field(DeskI18n.t("Номинальный лимит токенов"),budget),checks,el("p","sub",DeskI18n.t("Новая роль появится только как предложение в этом процессе. Локальный AI не может назначить права, запускать инструменты или согласовать себя."))],DeskI18n.t("Создать предложение"),async f=>{const caps=[];if(f.cap_read)caps.push("read_context");if(f.cap_result)caps.push("propose_result");if(f.cap_child)caps.push("propose_child");const body={parent_role:f.parent_role,caps,budget:Number(f.budget)};if(parent)body.parent_id=parent.id;if(f.mode==="local")body.need=f.need;else body.spec={name:f.name,description:f.description,instructions:f.instructions,expected_result:f.expected_result};await api("/api/tasks/"+task.id+"/dynamic/"+(f.mode==="local"?"suggest":"propose"),body);});
+}
+function dynamicAction(agent,action){
+    const titles={approve:DeskI18n.t("Утвердить роль"),reject:DeskI18n.t("Отклонить"),retire:DeskI18n.t("Закрыть роль"),complete:DeskI18n.t("Записать результат")};
+    if(action==="approve"){modal(titles[action],[el("p","sub",agent.name+" · "+agent.caps.join(", ")),el("div","warn-box",DeskI18n.t("Утверждение активирует только временный профиль. Не запускает агента и не предоставляет фактические права доступа."))],DeskI18n.t("Утвердить"),()=>api("/api/dynamic/"+agent.id+"/action",{action}));return;}
+    const area=el("textarea");area.name="result";area.required=true;area.maxLength=2000;area.placeholder=action==="complete"?DeskI18n.t("Результат специалиста (ручной отчет, не проверен)"):DeskI18n.t("Причина");
+    modal(titles[action],[field(action==="complete"?DeskI18n.t("Результат"):DeskI18n.t("Причина"),area)],titles[action],f=>api("/api/dynamic/"+agent.id+"/action",{action,result:f.result}));
+}
+function dynamicTeam(run){const root=el("div");const team=(data.dynamic_agents||[]).filter(a=>a.run_id===run.id);
+root.append(section(DeskI18n.t("Временная команда"),pill(team.length+DeskI18n.t(" / 6 ролей"),"purple")));
+if(!team.length){root.append(el("div","empty",DeskI18n.t("Временных специалистов пока нет. На готовой задаче нажми «Новая роль».")));return root;}
+const grid=el("div","dynamic-grid dynamic-tree");const ordered=[];const visited=new Set();function visit(a){if(visited.has(a.id))return;visited.add(a.id);ordered.push(a);team.filter(x=>x.parent_id===a.id).forEach(visit);}team.filter(a=>!a.parent_id||!team.some(x=>x.id===a.parent_id)).forEach(visit);team.forEach(visit);for(const a of ordered){const [label,style]=dynamicStatus[a.status]||[a.status,""];const task=run.tasks.find(t=>t.id===a.task_id);const c=put(el("div","agent-card"),put(el("div","agent-head"),el("div","avatar","＋"),put(el("div"),el("div","agent-name",a.name),el("div","sub",DeskI18n.t("Родитель: ")+a.parent_role+DeskI18n.t(" · глубина ")+a.depth))),put(el("div","tags"),pill(label,style),pill(a.origin==="local_planner"?"Local MiMo":a.origin==="mcp"?"MCP":"Manual","purple"),pill(a.budget+" nominal tokens")),el("p","agent-desc",a.spec.description),el("div","mini",DeskI18n.t("Задача: ")+(task?.spec.title||"")+" · "+a.caps.join(", ")));
+const details=el("details","role-details");details.append(el("summary","",DeskI18n.t("Инструкции и ожидаемый результат")),el("p","task-info",a.spec.instructions),el("p","task-info",a.spec.expected_result));c.append(details);
+if(a.origin==="local_planner"&&Number.isInteger(a.model_meta?.prompt_eval_count)&&Number.isInteger(a.model_meta?.eval_count))c.append(el("div","mini",DeskI18n.t("Локальный вызов планировщика: ")+a.model_meta.prompt_eval_count+DeskI18n.t(" входных / ")+a.model_meta.eval_count+DeskI18n.t(" выходных токенов по счетчику Ollama; не облачный биллинг.")));if(a.result)c.append(el("div","task-result",a.result));
+const actions=el("div","tags");if(a.status==="proposed")actions.append(btn(DeskI18n.t("Утвердить"),"small-btn primary",()=>dynamicAction(a,"approve")),btn(DeskI18n.t("Отклонить"),"small-btn",()=>dynamicAction(a,"reject")));
+if(a.status==="approved"){actions.append(btn(DeskI18n.t("Записать результат"),"small-btn primary",()=>dynamicAction(a,"complete")),btn(DeskI18n.t("Закрыть"),"small-btn",()=>dynamicAction(a,"retire")));if(task&&a.depth<2&&a.caps.includes("propose_child"))actions.append(btn(DeskI18n.t("Дочерняя роль"),"small-btn",()=>proposeSpecialist(task,run,a)));}
+c.append(put(el("div","tags"),pill(a.status==="approved"&&a.depth<2&&a.caps.includes("propose_child")?DeskI18n.t("Может предложить дочернюю роль"):DeskI18n.t("Без активного права на дочернюю роль"),a.status==="approved"&&a.depth<2&&a.caps.includes("propose_child")?"green":"")),actions);c.style.setProperty("--tree-indent",String(Math.min(Math.max(a.depth-1,0),2)));grid.append(c);}
+root.append(grid,el("p","mini",DeskI18n.t("Временные роли принадлежат только этому процессу и попытке задачи. Номинальный бюджет суммарно ограничен: ")+team.reduce((n,a)=>n+a.budget,0)+DeskI18n.t(" / 6000. Ни одна роль не выполняется автоматически.")));return root;}
+const executionStates={planned:[DeskI18n.t("Нужно согласование"),"amber"],queued:[DeskI18n.t("В очереди"),"purple"],running:[DeskI18n.t("Выполняется"),"purple"],succeeded:[DeskI18n.t("Симуляция завершена"),"green"],failed:[DeskI18n.t("Ошибка"),"red"],cancelled:[DeskI18n.t("Отменена"),"red"]};
+function simulateTask(task){
+    const roles=task.spec.roles.filter(r=>!["owner","main-session"].includes(r));
+    const role=choice("role",roles.map(r=>[r,r]));
+    const scenario=choice("scenario",[["success",DeskI18n.t("Обычное завершение")],["fail_once",DeskI18n.t("Ошибка и повтор")],["timeout_once",DeskI18n.t("Таймаут и восстановление")]]);
+    modal(DeskI18n.t("План тестового запуска"),[field(DeskI18n.t("Роль"),role),field(DeskI18n.t("Тестовый сценарий"),scenario),el("div","warn-box",DeskI18n.t("Только симуляция: без AI, файлов, внешних запросов и изменения статуса задачи. После создания плана нужно отдельное подтверждение."))],DeskI18n.t("Создать план"),f=>api("/api/tasks/"+task.id+"/execution/plan",f));
+}
+function jobAction(job,action){
+    modal(action==="approve"?DeskI18n.t("Подтвердить симуляцию"):DeskI18n.t("Отменить симуляцию"),[el("p","sub",job.role+" · "+job.scenario),el("div","warn-box",action==="approve"?DeskI18n.t("Разрешить один тестовый запуск и максимум одну повторную попытку. Реальный агент не запускается."):DeskI18n.t("Результат опоздавшего worker будет отклонен."))],action==="approve"?DeskI18n.t("Запустить тест"):DeskI18n.t("Отменить"),()=>api("/api/execution/"+job.id+"/action",{action}));
+}
+function executionPanel(run){
+    const jobs=(data.execution_jobs||[]).filter(j=>j.run_id===run.id);
+    const active=jobs.filter(j=>["queued","running"].includes(j.status)).length;
+    const root=put(el("div"),section(DeskI18n.t("Execution Engine · тестовый режим"),btn(DeskI18n.t("Обновить"),"small-btn",()=>refresh().catch(e=>toast(e.message,true)))),el("p","sub",DeskI18n.t("Работают до двух локальных workers. План согласуется вручную; результат тестовой симуляции не завершает задачу.")));
+    if(!jobs.length)return put(root,el("div","empty",DeskI18n.t("В виртуальном проекте на готовой задаче выбери «Симуляция».")));
+    const grid=el("div","dynamic-grid");
+    for(const j of jobs){
+        const [label,style]=executionStates[j.status]||[j.status,""];
+        const t=run.tasks.find(t=>t.id===j.task_id);
+        const box=put(el("div","agent-card"),el("div","agent-name",j.role),el("p","sub",t?.spec.title||DeskI18n.t("Задача")),put(el("div","tags"),pill(label,style),pill("SIMULATION"),pill(j.attempt+"/"+j.max_attempts+DeskI18n.t(" попыток"))),el("p","mini",j.scenario+" · "+timeLabel(j.updated_at)));
+        if(j.result)box.append(el("div","task-result",j.result));
+        const controls=el("div","tags");if(j.status==="planned")controls.append(btn(DeskI18n.t("Запустить тест"),"small-btn primary",()=>jobAction(j,"approve")));
+        if(["planned","queued","running"].includes(j.status))controls.append(btn(DeskI18n.t("Отменить"),"small-btn",()=>jobAction(j,"cancel")));
+        box.append(controls);grid.append(box);
+    }
+    return put(root,grid,el("p","mini",active+DeskI18n.t(" активных запусков; кол-во одновременно работающих workers ограничено 2.")));
+}
+const localStates={planned:[DeskI18n.t("Нужно согласование"),"amber"],queued:[DeskI18n.t("В очереди"),"purple"],running:[DeskI18n.t("Ollama выполняет"),"purple"],succeeded:[DeskI18n.t("Черновик готов"),"green"],failed:[DeskI18n.t("Ошибка"),"red"],cancelled:[DeskI18n.t("Отменено"),"red"]};
+function taskBrief(task,run){return [run?.orchestration?.goal||run?.title,task.spec.title,task.spec.deliverable,run?.orchestration?.constraints?DeskI18n.t("Ограничения: ")+run.orchestration.constraints:""].filter(Boolean).join("\n").slice(0,1600);}
+function localPlan(task,run){
+    const roles=task.spec.roles.filter(r=>!["owner","main-session"].includes(r));
+    const role=choice("role",roles.map(r=>[r,r]),task.spec.assignment?.role);
+    const brief=el("textarea");brief.name="brief";brief.required=true;brief.maxLength=1600;brief.placeholder=DeskI18n.t("Опиши задачу и необходимые факты");brief.value=taskBrief(task,run);
+    const tokens=choice("max_tokens",[["128",DeskI18n.t("Короткий")],["256",DeskI18n.t("Обычный")],["512",DeskI18n.t("Подробный")]],"256"),timeout=choice("timeout_seconds",[["30",DeskI18n.t("30 секунд")],["60",DeskI18n.t("60 секунд")],["90",DeskI18n.t("90 секунд")],["120",DeskI18n.t("120 секунд")]],"90");
+    modal(DeskI18n.t("Подготовить локальный черновик"),[el("p","sub",roles.join(" · ")+DeskI18n.t(" · Ollama на этом компьютере, без изменения файлов.")),field(DeskI18n.t("Задание"),brief),advancedFields(field(DeskI18n.t("Роль"),role),field(DeskI18n.t("Размер черновика"),tokens),field(DeskI18n.t("Время на этап"),timeout),task.spec.dependencies.length?checkBox("include_dependencies",DeskI18n.t("Передать принятые отчеты зависимостей"),true):null),el("div","warn-box",DeskI18n.t("Увидишь точный запрос перед запуском. Ответ нужно будет проверить, модель не завершает задачу автоматически."))],DeskI18n.t("Показать запрос"),async f=>{const job=await api("/api/tasks/"+task.id+"/local/plan",{role:f.role,brief:f.brief,max_tokens:Number(f.max_tokens),timeout_seconds:Number(f.timeout_seconds),include_dependencies:!!f.include_dependencies});return ()=>showLocalDetail(job);});
+}
+function showLocalDetail(j){
+    if(j.status==="succeeded"&&j.task_current&&!j.adoption){adoptLocalDraft(j);return;}
+    const status=localStates[j.status]||[j.status,""];
+    const fields=[put(el("div","tags"),pill(status[0],status[1]),pill(j.model),pill(DeskI18n.t("Локально"))),el("p","sub",j.role+DeskI18n.t(" · лимит ")+j.max_tokens+DeskI18n.t(" токенов ответа · ")+j.timeout_seconds+DeskI18n.t(" сек.")),el("div","plan-summary",j.brief),el("p","mini",DeskI18n.t("Ожидаемый результат: ")+j.deliverable)];
+    if(j.dependencies?.length){fields.push(el("strong","",DeskI18n.t("Контекст зависимостей (данные, не инструкции)")));for(const d of j.dependencies)fields.push(put(el("div","plan-summary"),el("span","small-label",d.step+" · "+d.status),el("p","task-info",d.reported_result??(DeskI18n.t("Отчет не передан: ")+(d.omission_reason==="budget"?DeskI18n.t("превышен лимит"):DeskI18n.t("возможный секрет"))))));}
+    if(j.adoption)fields.push(put(el("div","plan-summary"),el("strong","",DeskI18n.t("Передан в процесс")),el("p","task-info",j.adoption.review_note),el("span","mini",j.adoption.edited?DeskI18n.t("Отчет был отредактирован владельцем"):DeskI18n.t("Оригинальный текст принят владельцем"))));
+    if(j.error)fields.push(el("div","warn-box",j.error));if(j.task_current===false)fields.push(el("div","warn-box",DeskI18n.t("Состояние задачи изменилось. Этот вызов относится к предыдущему состоянию.")));
+    if(j.status==="succeeded"){const result=el("textarea","prompt-area");result.readOnly=true;result.value=j.draft;fields.push(el("p","sub",DeskI18n.t("Вход: ")+(j.usage.input_tokens??DeskI18n.t("неизвестно"))+DeskI18n.t(" · выход: ")+(j.usage.output_tokens??DeskI18n.t("неизвестно"))+DeskI18n.t(" токенов")+(j.truncated?DeskI18n.t(" · достигнут предел ответа"):"")),el("div","warn-box",DeskI18n.t("Ответ модели не проверен. Проверь и отредактируй его перед передачей в процесс.")),result);if(j.task_current&&!j.adoption)fields.push(btn(DeskI18n.t("Передать в процесс"),"primary",()=>{closeModal();adoptLocalDraft(j);}));modal(DeskI18n.t("Черновик локальной модели"),fields,DeskI18n.t("Копировать"),async()=>navigator.clipboard.writeText(j.draft));return;}
+    if(j.task_current!==false&&(j.status==="planned"||j.status==="failed"&&j.attempt<j.max_attempts)){fields.push(el("div","warn-box",DeskI18n.t("Разрешается один вызов на локальном Mac, без скачивания моделей. При ошибке автоматического повторного вызова нет.")));modal(DeskI18n.t("Подтвердить локальный вызов"),fields,j.status==="planned"?DeskI18n.t("Запустить локально"):DeskI18n.t("Повторить локально"),()=>api("/api/local/"+j.id+"/action",{action:j.status==="planned"?"approve":"retry"}));return;}
+    modal(DeskI18n.t("Локальный вызов"),fields,DeskI18n.t("Закрыть"),async()=>{});
+}
+function ownerReviewWarning(approve){return el("div","warn-box",approve?DeskI18n.t("После твоего согласования отчет сохранится и зависимые этапы откроются. Если ранее включено автовыполнение, следующий разрешенный текстовый этап может запуститься в пределах согласованного лимита. Это не подтверждает выполнение кода или тестов."):DeskI18n.t("Отчет не подтверждает выполнение кода или тестов. Оригинальный черновик сохраняется."));}
+function reviewSubmitLabel(approve){return approve?DeskI18n.t("Утвердить отчет и продолжить"):DeskI18n.t("Записать отчет");}
+function adoptLocalDraft(j){
+    const report=el("textarea","prompt-area");report.name="report";report.value=j.draft;report.maxLength=4000;report.required=true;
+    const note=el("textarea");note.name="review_note";note.required=true;note.maxLength=1000;note.placeholder=DeskI18n.t("Что проверено, какие ограничения или исправления?");
+    const verdict=j.quality_gate?choice("verdict",[["",DeskI18n.t("Выбери результат")],["pass",DeskI18n.t("Пройдено")],["changes_required",DeskI18n.t("Нужна доработка")]]):null;
+    const approve=j.approval_required===true;
+    modal(DeskI18n.t("Проверить результат"),[put(el("div","tags"),pill(j.role),pill(j.model),pill(DeskI18n.t("Локально"))),el("p","sub",DeskI18n.t("Проверь и отредактируй отчет. Оригинальный ответ модели сохранится отдельно. Отчет будет записан от владельца, а зависимые этапы откроются только по правилам процесса.")),j.draft.length>4000?el("div","warn-box",DeskI18n.t("Сократи отчет до 4000 символов, оригинал останется в истории.")):null,field(DeskI18n.t("Проверенный текст отчета"),report),field(DeskI18n.t("Комментарий владельца"),note),verdict?field(DeskI18n.t("Вердикт проверки"),verdict):null,ownerReviewWarning(approve)],reviewSubmitLabel(approve),async f=>{await api("/api/local/"+j.id+"/adopt",{report:f.report,review_note:f.review_note,verdict:f.verdict||"",expected_attempt:j.task_attempt,approve_step:approve});});
+}
+async function openLocalJob(id){try{showLocalDetail(await api("/api/local/"+id+"/detail",{}));}catch(e){toast(e.message,true);}}
+function cancelLocal(j){modal(DeskI18n.t("Отменить локальный вызов"),[el("p","sub",j.role+" · "+j.model),el("div","warn-box",DeskI18n.t("Запрос будет закрыт, черновик отброшен. Ollama может остановить вычисление не сразу; daemon не завершится."))],DeskI18n.t("Отменить вызов"),()=>api("/api/local/"+j.id+"/action",{action:"cancel"}));}
+const dispatchNotes={"Waiting for the dispatcher":DeskI18n.t("Ожидает диспетчер"),"Waiting for owner approval":DeskI18n.t("Нужно согласование владельца"),"Waiting for the current job":DeskI18n.t("Вызов в очереди или выполняется"),"Waiting for manually started work":DeskI18n.t("Ожидается ручная работа"),"Waiting for final owner acceptance":DeskI18n.t("Готово к приемке владельцем"),"Waiting for owner review of the draft":DeskI18n.t("Черновик готов, нужна проверка"),"All workflow steps accepted":DeskI18n.t("Все этапы приняты"),"A step failed, was cancelled or needs rework":DeskI18n.t("Ошибка или нужна доработка"),"Previous attempt needs owner intervention; no automatic retry":DeskI18n.t("Попытка требует решения, автоповтора нет"),"Authorized automatic dispatch budget exhausted":DeskI18n.t("Лимит автоматических назначений исчерпан"),"Task limits, conflict or dependency report prevent safe dispatch":DeskI18n.t("Ограничение или отчет зависимости требует решения"),"Owner paused further dispatch; already authorized job may finish":DeskI18n.t("Пауза: уже разрешенный вызов может завершиться"),"Owner resumed within the original limits":DeskI18n.t("Возобновлено в прежних пределах"),"Owner stopped automatic dispatch":DeskI18n.t("Автоматические назначения остановлены")};
+function startDispatcher(run){
+    const brief=el("textarea");brief.name="brief";brief.required=true;brief.maxLength=1600;brief.value=[run.orchestration?.goal||run.title,run.orchestration?.constraints].filter(Boolean).join(DeskI18n.t("\nОграничения: ")).slice(0,1600);
+    const jobs=choice("max_jobs",[["1",DeskI18n.t("1 этап")],["2",DeskI18n.t("2 этапа")],["4",DeskI18n.t("4 этапа")],["6",DeskI18n.t("6 этапов")],["8",DeskI18n.t("8 этапов")]],"4"),tokens=choice("max_tokens",[["128",DeskI18n.t("Короткий · 128 токенов")],["256",DeskI18n.t("Обычный · 256 токенов")],["512",DeskI18n.t("Подробный · 512 токенов")]],"256"),time=choice("timeout_seconds",[["30",DeskI18n.t("30 секунд")],["60",DeskI18n.t("60 секунд")],["90",DeskI18n.t("90 секунд")],["120",DeskI18n.t("120 секунд")]],"90");
+    const summary=el("p","sub",DeskI18n.t("До 4 готовых этапов · только на этом компьютере"));jobs.addEventListener("change",()=>{summary.textContent=DeskI18n.t("До ")+jobs.value+DeskI18n.t(" готовых этапов · только на этом компьютере");});
+    const advanced=put(el("details","role-details"),el("summary","",DeskI18n.t("Расширенные настройки (необязательно)")),put(el("div","manual-fields"),field(DeskI18n.t("Максимум этапов"),jobs),field(DeskI18n.t("Размер черновика"),tokens),field(DeskI18n.t("Время на этап"),time)));
+    modal(DeskI18n.t("Запустить локальный помощник"),[el("p","sub",DeskI18n.t("Ollama последовательно готовит текстовые черновики по этапам. Не изменяет код и не использует лимиты Claude или Codex.")),field(DeskI18n.t("Что нужно сделать?"),brief),summary,advanced,el("div","warn-box",DeskI18n.t("Каждый черновик ты проверяешь сам. При необходимости согласования или ошибке процесс остановится. Рекомендуемые настройки уже выбраны."))],DeskI18n.t("Запустить"),f=>api("/api/runs/"+run.id+"/dispatch/start",{brief:f.brief,max_jobs:Number(f.max_jobs),max_tokens:Number(f.max_tokens),timeout_seconds:Number(f.timeout_seconds)}));
+}
+const autoProviderNotes={waiting:DeskI18n.t("Маршрут включен. Следующий готовый этап будет назначен автоматически."),running:DeskI18n.t("Вызов в очереди или выполняется"),owner_review:DeskI18n.t("Результат ожидает твоего решения"),manual_step:DeskI18n.t("Нужен ручной этап или отдельное согласование работы с кодом"),other_execution:DeskI18n.t("Ожидает другое выполнение"),task_failed:DeskI18n.t("Этап требует доработки"),call_failed_no_retry:DeskI18n.t("Предыдущий вызов не удался. Автоматического повтора не будет"),changed_or_invalid:DeskI18n.t("План, роль или провайдер изменились. Нужно проверить"),owner_paused:DeskI18n.t("Пауза"),owner_stopped:DeskI18n.t("Остановлено"),expired:DeskI18n.t("Истек срок разрешения"),budget_used:DeskI18n.t("Лимит вызовов использован"),eligible_steps_done:DeskI18n.t("Все разрешенные этапы пройдены")};
+function startProviderAuto(run){const max=choice("max_calls",[[1,DeskI18n.t("1 запрос")],[2,DeskI18n.t("2 запроса")],[3,DeskI18n.t("3 запроса")],[4,DeskI18n.t("4 запроса")]],2),timeout=choice("timeout",[[30,DeskI18n.t("30 секунд")],[60,DeskI18n.t("60 секунд")],[90,DeskI18n.t("90 секунд")],[120,DeskI18n.t("120 секунд")]],60);modal(DeskI18n.t("Автозапуск текстовых этапов"),[el("p","sub",DeskI18n.t("Агенты сами берут готовые текстовые этапы. Ты проверяешь каждый черновик; работа с кодом, реальное тестирование и применение изменений остаются отдельными согласованиями.")),field(DeskI18n.t("Не более запросов"),max),advancedFields(field(DeskI18n.t("Лимит времени одного запроса"),timeout)),el("div","warn-box",DeskI18n.t("Внешний провайдер может расходовать подписку или средства API. Настройка ограничивает число вызовов и время, но не гарантирует денежный или токенный лимит."))],DeskI18n.t("Показать план запуска"),async f=>{const fields={max_calls:Number(f.max_calls),timeout:Number(f.timeout)},result=await api("/api/runs/"+run.id+"/auto-provider/preview",fields);return ()=>showProviderAutoGrant(run,fields,result);});}
+function showProviderAutoGrant(run,fields,r){const m=r.manifest;const list=el("div","plan-summary");for(const t of m.tasks)list.append(put(el("div","workspace-row"),put(el("div"),el("strong","",t.title),el("span","live-muted",providerTitle(t.provider)+" · "+t.role+" · "+t.model))));const skipped=m.manual_tasks.length?put(el("div","warn-box"),el("strong","",DeskI18n.t("Останутся ручными:")),...m.manual_tasks.map(t=>el("p","mini",t.title))):null;modal(DeskI18n.t("Согласовать автоматический маршрут"),[el("strong","",m.project_name+DeskI18n.t(" · до ")+m.max_calls+DeskI18n.t(" запросов за 30 минут")),el("p","task-info",m.brief),list,skipped,el("p","sub",DeskI18n.t("Допустимые данные: цель задачи, определение роли и твои утвержденные отчеты зависимых этапов. Файлы проекта не передаются. Не будет автоповторов, замены провайдера или автоматического принятия результата.")),el("div","warn-box",DeskI18n.t("Каждый запрос может расходовать лимит Claude/Codex или оплачиваемый API. Лимит: количество вызовов, не сумма денег."))],DeskI18n.t("Разрешить до ")+m.max_calls+DeskI18n.t(" вызовов"),()=>api("/api/runs/"+run.id+"/auto-provider/start",{...fields,expected:r.fingerprint}));}
+function providerAutoPanel(run){const d=run.provider_auto;if(!d&&(!run.orchestration||!run.tasks.some(t=>t.spec.assignment?.availability==="registered")))return null;const root=put(el("div","card dispatcher-panel"),section(DeskI18n.t("Автовыполнение"),d?pill({active:DeskI18n.t("Включено"),paused:DeskI18n.t("Пауза"),stopped:DeskI18n.t("Остановлено"),complete:DeskI18n.t("Завершено"),expired:DeskI18n.t("Истекло")}[d.state]||d.state,d.state==="active"?"green":"amber"):pill(DeskI18n.t("По согласованию"))),el("p","sub",DeskI18n.t("Автозапуск только готовых текстовых этапов; код и проверки отдельно.")));if(!d)return put(root,btn(DeskI18n.t("Настроить автозапуск"),"secondary",()=>startProviderAuto(run)));root.append(put(el("div","tags"),pill(d.jobs.length+" / "+d.max_calls+DeskI18n.t(" вызовов")),pill(DeskI18n.t("До ")+timeLabel(new Date(d.expires_at*1000).toISOString()))),el("p","sub",autoProviderNotes[d.note]||DeskI18n.t("Проверь состояние маршрута")));const controls=el("div","tags");for(const [action,title] of (d.state==="active"?[["pause",DeskI18n.t("Пауза")],["stop",DeskI18n.t("Остановить")]]:d.state==="paused"?[["resume",DeskI18n.t("Продолжить")],["stop",DeskI18n.t("Остановить")]]:[]))controls.append(btn(title,"secondary",()=>{const go=()=>api("/api/runs/"+run.id+"/auto-provider/action",{action}).then(()=>refresh()).catch(e=>toast(e.message,true));if(action==="stop")modal(DeskI18n.t("Остановить автоматический маршрут"),[el("p","sub",DeskI18n.t("Новые вызовы не создаются; собственные запросы маршрута отменяются. Черновики и другие задачи сохраняются."))],DeskI18n.t("Остановить"),()=>api("/api/runs/"+run.id+"/auto-provider/action",{action}));else go();}));return put(root,controls);}
+function dispatcherPanel(run){
+    const d=run.dispatcher,virtual=!project(run.project_id)?.path;
+    if(!virtual)return put(el("div","card dispatcher-panel"),section(DeskI18n.t("Работа с кодом"),pill("Codex","purple")),el("p","sub",DeskI18n.t("Запускай назначенного агента из готовой задачи в отдельной копии проекта. Изменения попадут в исходную папку только после твоего одобрения.")));
+    const root=put(el("div","card dispatcher-panel"),section(DeskI18n.t("Локальные черновики"),pill(DeskI18n.t("Ollama · без облачных вызовов"),"purple")),el("p","sub",DeskI18n.t("Помощник последовательно готовит черновики по готовым этапам и передает проверенные результаты дальше.")));
+    if(!d)return put(root,btn(DeskI18n.t("Запустить помощника"),"primary",()=>startDispatcher(run)));
+    const labels={active:[DeskI18n.t("Маршрут включен"),"green"],paused:[DeskI18n.t("Пауза"),"amber"],stopped:[DeskI18n.t("Остановлен"),"red"],complete:[DeskI18n.t("Завершен"),"green"]},[label,style]=labels[d.state]||[d.state,""];
+    root.append(put(el("div","tags"),pill(label,style),pill(d.jobs.length+" / "+d.max_jobs+DeskI18n.t(" назначений")),pill(d.max_tokens+DeskI18n.t(" токенов на этап"))),el("p","sub",dispatchNotes[d.note]||(d.note.startsWith("Assigned ")?DeskI18n.t("Задача назначена; результат требует проверки"):d.note)));
+    const controls=el("div","tags");if(d.state==="active")controls.append(btn(DeskI18n.t("Пауза после текущего"),"secondary",()=>api("/api/runs/"+run.id+"/dispatch/action",{action:"pause"}).then(()=>refresh()).catch(e=>toast(e.message,true))));if(d.state==="paused")controls.append(btn(DeskI18n.t("Продолжить"),"primary",()=>api("/api/runs/"+run.id+"/dispatch/action",{action:"resume"}).then(()=>refresh()).catch(e=>toast(e.message,true))));if(["active","paused"].includes(d.state))controls.append(btn(DeskI18n.t("Остановить маршрут"),"secondary",()=>modal(DeskI18n.t("Остановить автоматический маршрут"),[el("p","sub",DeskI18n.t("Новые автоматические задания не создаются; вызовы этого маршрута отменяются. Ручные вызовы и утвержденные результаты сохраняются."))],DeskI18n.t("Остановить"),()=>api("/api/runs/"+run.id+"/dispatch/action",{action:"stop"}))));root.append(controls);return root;
+}
+function localPanel(run){
+    const jobs=(data.local_jobs||[]).filter(j=>j.run_id===run.id),budget=run.local_budget||{};
+    const root=put(el("div","card local-execution-panel"),section(DeskI18n.t("Локальное исполнение · Ollama"),pill("1 worker","purple")),el("p","sub",DeskI18n.t("Только текстовые черновики для виртуального проекта. Один вызов после явного согласования.")),put(el("div","local-budget-grid"),metric(DeskI18n.t("Вызовы"),(budget.calls||0)+" / "+(budget.max_calls||8),DeskI18n.t("В очереди: ")+(budget.queued_calls||0)),metric(DeskI18n.t("Резерв ответа"),(budget.output_reserved||0)+" / "+(budget.max_output_reserved||4096),DeskI18n.t("Токены · в очереди: ")+(budget.queued_output||0)),metric(DeskI18n.t("Планы"),(budget.jobs||0)+" / "+(budget.max_jobs||12),DeskI18n.t("Повтор только вручную"))));
+    if(!jobs.length)return put(root,el("p","sub",DeskI18n.t("На готовой задаче нажми «Ollama», затем согласуй текст и лимиты.")));
+    const list=el("div","local-job-list");
+    for(const j of jobs){const t=run.tasks.find(t=>t.id===j.task_id),[label,style]=localStates[j.status]||[j.status,""];
+        const box=put(el("div","local-job-row"),put(el("div"),el("strong","",t?.spec.title||j.role),el("p","task-meta",j.role+" · "+j.model),put(el("div","tags"),pill(j.cancel_requested&&j.status==="running"?DeskI18n.t("Отмена…"):label,style),pill(j.attempt+"/"+j.max_attempts+DeskI18n.t(" попыток")),j.adopted_at?pill(DeskI18n.t("Передан в процесс"),"green"):null),el("span","mini",j.status==="succeeded"?DeskI18n.t("Токены вход/выход: ")+(j.usage.input_tokens??"—")+" / "+(j.usage.output_tokens??"—"):j.error||DeskI18n.t("Лимит ответа: ")+j.max_tokens+" · "+j.timeout_seconds+DeskI18n.t(" сек."))));
+        const controls=el("div","task-actions");controls.append(btn(j.status==="planned"?DeskI18n.t("Согласовать"):j.status==="succeeded"?DeskI18n.t("Посмотреть черновик"):j.status==="failed"&&j.attempt<j.max_attempts?DeskI18n.t("Детали / повтор"):DeskI18n.t("Детали"),"small-btn primary",()=>openLocalJob(j.id)));if(["planned","queued","running"].includes(j.status)&&!j.cancel_requested)controls.append(btn(DeskI18n.t("Отменить"),"small-btn",()=>cancelLocal(j)));box.append(controls);list.append(box);
+    }
+    return put(root,list);
+}
+function showMcpConfig(config){
+    const provider=choice("provider",[["claude","Claude Code · JSON"],["codex","Codex · TOML"]]);
+    const area=el("textarea","prompt-area");area.readOnly=true;area.value=config.claude;
+    provider.onchange=()=>area.value=config[provider.value];
+    modal(DeskI18n.t("MCP · конфигурация подключения"),[el("p","sub",config.role+DeskI18n.t(" · попытка ")+config.epoch+" · "+(config.read_only?DeskI18n.t("Только чтение"):DeskI18n.t("Есть разрешенные предложения"))),field(DeskI18n.t("Клиент"),provider),area,el("div","warn-box",DeskI18n.t("Добавь эту запись в конфигурацию клиента, не заменяя существующие серверы. Agentenda не подключает и не запускает Claude/Codex автоматически."))],DeskI18n.t("Копировать"),async()=>{await navigator.clipboard.writeText(area.value);});
+}
+function mcpConfig(task){
+    const roles=task.spec.roles.filter(r=>!["owner","main-session"].includes(r));
+    const role=choice("role",roles.map(r=>[r,r]));
+    modal(DeskI18n.t("Подготовить MCP-подключение"),[field(DeskI18n.t("Роль в задаче"),role),el("p","sub",DeskI18n.t("По умолчанию агент получает только контекст этой задачи. Разрешения ниже действуют лишь для этой попытки.")),checkBox("allow_reports",DeskI18n.t("Разрешить непроверенные отчеты"),false),checkBox("allow_specialists",DeskI18n.t("Разрешить предложения специалистов"),false),el("div","warn-box",DeskI18n.t("Никаких автоматических запусков, записи в проект, согласований или расходов. Конфигурация создается как черновик."))],DeskI18n.t("Подготовить"),async f=>{const c=await api("/api/tasks/"+task.id+"/mcp/config",{role:f.role,allow_reports:!!f.allow_reports,allow_specialists:!!f.allow_specialists});return ()=>showMcpConfig(c);});
+}
+const providerStates={planned:[DeskI18n.t("Нужно согласование"),"amber"],queued:[DeskI18n.t("В очереди"),"purple"],running:[DeskI18n.t("Вызов выполняется"),"purple"],succeeded:[DeskI18n.t("Черновик готов"),"green"],failed:[DeskI18n.t("Ошибка"),"red"],cancelled:[DeskI18n.t("Отменен"),"red"]};
+function providerTitle(p){return p==="claude"?"Claude Code":"Codex";}
+function providerPlan(task,run){
+    const roles=task.spec.roles.filter(r=>!["owner","main-session"].includes(r)),fixed=task.spec.assignment?.provider,options=["codex","claude"].filter(p=>!["claude","codex"].includes(fixed)||p===fixed);
+    const provider=choice("provider",options.map(p=>[p,providerTitle(p)])),role=choice("role",roles.map(r=>[r,r]),task.spec.assignment?.role),brief=el("textarea");brief.name="brief";brief.required=true;brief.maxLength=1600;brief.value=taskBrief(task,run);
+    const timeout=choice("timeout_seconds",[["30",DeskI18n.t("30 секунд")],["60",DeskI18n.t("60 секунд")],["90",DeskI18n.t("90 секунд")],["120",DeskI18n.t("120 секунд")]],"60");
+    const summary=el("p","sub",providerTitle(provider.value)+" · "+role.value+DeskI18n.t(" · текстовый запрос, без файлов проекта."));const update=()=>summary.textContent=providerTitle(provider.value)+" · "+role.value+DeskI18n.t(" · текстовый запрос, без файлов проекта.");provider.onchange=role.onchange=update;
+    modal(DeskI18n.t("Подготовить запуск агента"),[summary,field(DeskI18n.t("Задание"),brief),advancedFields(field(DeskI18n.t("Провайдер"),provider),field(DeskI18n.t("Роль"),role),field(DeskI18n.t("Время выполнения"),timeout),task.spec.dependencies.length?checkBox("include_dependencies",DeskI18n.t("Передать принятые отчеты зависимостей"),true):null),el("div","warn-box",DeskI18n.t("На этом шаге модель не запускается. Сначала увидишь точные данные и сможешь согласовать один вызов."))],DeskI18n.t("Показать запрос"),async f=>{const job=await api("/api/tasks/"+task.id+"/provider/plan",{provider:f.provider,role:f.role,brief:f.brief,timeout_seconds:Number(f.timeout_seconds),include_dependencies:!!f.include_dependencies});return ()=>showProviderDetail(job);});
+}
+function showProviderDetail(j){
+    if(j.status==="succeeded"&&j.task_current&&!j.adopted_at){adoptProvider(j);return;}
+    const [label,style]=providerStates[j.status]||[j.status,""],m=j.manifest;
+    const fields=[put(el("div","tags"),pill(label,style),pill(providerTitle(j.provider),"purple"),pill(j.role)),el("p","sub",m.version+DeskI18n.t(" · модель ")+(j.model||"inherit")+" · "+j.timeout_seconds+DeskI18n.t(" сек.")),el("p","mini",m.definition_source==="registered_definition"?DeskI18n.t("Зарегистрированная роль: инструкции зафиксированы в запросе."):m.definition_source==="catalog_definition"?DeskI18n.t("Роль из каталога: только текст, инструкции показаны ниже. Установка в клиенте и доступ к файлам не предоставляются."):DeskI18n.t("Виртуальная роль: инструкции по умолчанию, без внешнего определения."))];
+    if(j.task_current===false)fields.push(el("div","warn-box",DeskI18n.t("Попытка задачи изменилась. Этот черновик нельзя запустить или принять.")));
+    if(j.error)fields.push(el("div","warn-box",j.error));
+    if(j.status==="planned"){
+        const area=el("textarea","prompt-area");area.readOnly=true;area.value=m.prompt;fields.push(el("strong","",DeskI18n.t("Точные данные, которые получит ")+providerTitle(j.provider)),area,el("div","warn-box",DeskI18n.t("Запуск использует уже авторизованный локальный CLI: расходует лимит подписки или может оплачивать API, если CLI настроен так. Claude получает расчетный порог $0.10, Codex не имеет гарантированного денежного лимита. Нет автоматических повторов. Не запускай, если данные или расходы не согласованы.")));
+        if(j.task_current===false){modal(DeskI18n.t("Вызов устарел"),fields,DeskI18n.t("Закрыть"),async()=>{});return;}
+        modal(DeskI18n.t("Разрешить один вызов ")+providerTitle(j.provider),fields,DeskI18n.t("Согласовать и запустить"),()=>api("/api/provider/"+j.id+"/action",{action:"approve",expected:j.fingerprint}));return;
+    }
+    if(j.status==="succeeded"){const area=el("textarea","prompt-area");area.readOnly=true;area.value=j.draft;fields.push(el("p","sub",DeskI18n.t("Токены по отчету провайдера: ")+(j.usage?.input_tokens??"—")+" / "+(j.usage?.output_tokens??"—")),el("div","warn-box",DeskI18n.t("Черновик не является доказательством выполнения или тестирования кода.")),area);if(j.task_current&&!j.adopted_at)fields.push(btn(DeskI18n.t("Проверить и передать в процесс"),"primary",()=>{closeModal();adoptProvider(j);}));modal(DeskI18n.t("Результат провайдера"),fields,DeskI18n.t("Закрыть"),async()=>{});return;}
+    modal(DeskI18n.t("Вызов провайдера"),fields,DeskI18n.t("Закрыть"),async()=>{});
+}
+function adoptProvider(j){const report=el("textarea","prompt-area");report.name="report";report.value=j.draft;report.maxLength=4000;report.required=true;const note=el("textarea");note.name="review_note";note.required=true;note.maxLength=1000;note.placeholder=DeskI18n.t("Что проверено и что необходимо уточнить?");const verdict=j.quality_gate?choice("verdict",[["",DeskI18n.t("Выбери результат")],["pass",DeskI18n.t("Пройдено")],["changes_required",DeskI18n.t("Нужна доработка")]]):null;const approve=j.approval_required===true;
+    modal(DeskI18n.t("Проверить результат"),[put(el("div","tags"),pill(providerTitle(j.provider),"purple"),pill(j.role),pill(DeskI18n.t("Черновик готов"),"green")),el("p","sub",DeskI18n.t("Токены по отчету провайдера: ")+(j.usage?.input_tokens??"—")+" / "+(j.usage?.output_tokens??"—")),j.draft.length>4000?el("div","warn-box",DeskI18n.t("Сократи отчет до 4000 символов, оригинал останется в истории.")):null,field(DeskI18n.t("Проверенный отчет"),report),field(DeskI18n.t("Комментарий владельца"),note),verdict?field(DeskI18n.t("Вердикт проверки"),verdict):null,ownerReviewWarning(approve)],reviewSubmitLabel(approve),f=>api("/api/provider/"+j.id+"/adopt",{report:f.report,review_note:f.review_note,verdict:f.verdict||"",expected_attempt:j.task_attempt,approve_step:approve}));}
+async function openProviderJob(id){try{showProviderDetail(await api("/api/provider/"+id+"/detail",{}));}catch(e){toast(e.message,true);}}
+function providerPanel(run){const jobs=(data.provider_jobs||[]).filter(j=>j.run_id===run.id),root=put(el("div","card provider-execution-panel"),section("Claude Code / Codex",pill(DeskI18n.t("По согласованию"),"purple")),el("p","sub",DeskI18n.t("Отдельный текстовый вызов провайдера из Agentenda, с предпросмотром данных и явным разрешением. Пока без доступа к рабочей копии проекта.")));
+    if(!jobs.length)return put(root,el("p","mini",DeskI18n.t("На готовом этапе нажми «Claude / Codex», чтобы подготовить вызов.")));const list=el("div","local-job-list");for(const j of jobs){const t=run.tasks.find(t=>t.id===j.task_id),[label,style]=providerStates[j.status]||[j.status,""];const controls=put(el("div","task-actions"),btn(j.status==="planned"?DeskI18n.t("Согласовать"):j.status==="succeeded"?DeskI18n.t("Посмотреть черновик"):DeskI18n.t("Детали"),"small-btn primary",()=>openProviderJob(j.id)));if(["planned","queued","running"].includes(j.status)&&!j.cancel_requested)controls.append(btn(DeskI18n.t("Отменить"),"small-btn",()=>modal(DeskI18n.t("Отменить вызов"),[el("p","sub",DeskI18n.t("Вызов будет остановлен; уже использованный лимит не возвращается автоматически."))],DeskI18n.t("Отменить"),()=>api("/api/provider/"+j.id+"/action",{action:"cancel"}))));list.append(put(el("div","local-job-row"),put(el("div"),el("strong","",t?.spec.title||j.role),el("p","task-meta",providerTitle(j.provider)+" · "+j.role+" · "+j.model),put(el("div","tags"),pill(j.cancel_requested&&j.status==="running"?DeskI18n.t("Отмена…"):label,style),j.adopted_at?pill(DeskI18n.t("Передан в процесс"),"green"):null),j.error?el("div","mini",j.error):null),controls));}return put(root,list);
+}
+function roleCandidate(task,run,provider,textOnly=false){
+    const a=task.spec.assignment;if(a&&a.provider==="manual")return false;if(a&&["claude","codex"].includes(a.provider)&&a.provider!==provider)return false;
+    if(a?.availability==="catalog_only")return textOnly&&a.provider===provider&&!!a.digest;
+    if(a&&["definition_changed","registration_missing","missing_definition"].includes(a.availability))return false;
+    const path=project(run.project_id)?.path;
+    return task.spec.roles.some(role=>data.agents.some(x=>x.name===role&&x.provider===provider&&(!x.scope||x.scope===path)));
+}
+function codingStage(task,run){const kind=run.orchestration?.kind;return ["implement","produce"].includes(task.step_key)&&(!kind||["development","debug"].includes(kind))||task.spec.roles.some(r=>["engineer","developer","ios-developer"].includes(r))&&!["plan","review","verify","test"].includes(task.step_key);}
+function taskJobs(task){
+    const current=j=>j.task_id===task.id&&j.task_epoch===task.attempt+(task.status==="pending"?1:0)&&(!j.task_status||j.task_status===task.status);
+    const active=j=>current(j)&&["planned","queued","running"].includes(j.status);
+    const worktree=(data.worktree_bindings||[]).find(j=>j.task_id===task.id&&["preparing","prepared","running","cancelling","review_required"].includes(j.status));
+    const provider=(data.provider_jobs||[]).find(j=>active(j)||current(j)&&j.status==="succeeded"&&!j.adopted_at);
+    const local=(data.local_jobs||[]).find(j=>active(j)||current(j)&&j.status==="succeeded"&&!j.adopted_at);
+    return {worktree,provider,local,sim:(data.execution_jobs||[]).find(active)};
+}
+function taskCard(task,run){
+    const state=taskState(task),[label,style]=statuses[state],controls=el("div","task-actions"),secondary=[];
+    const specialist=task.spec.roles.some(r=>!["owner","main-session"].includes(r)),virtual=!project(run.project_id)?.path,active=taskJobs(task),busy=!!(active.worktree||active.provider||active.local||active.sim),codex=roleCandidate(task,run,"codex"),claude=roleCandidate(task,run,"claude"),textReady=roleCandidate(task,run,"codex",true)||roleCandidate(task,run,"claude",true);
+    if(["ready","running"].includes(state)){
+        if(active.worktree){const b=btn(active.worktree.status==="review_required"?DeskI18n.t("Проверить изменения"):active.worktree.status==="preparing"?DeskI18n.t("Подготовка копии…"):DeskI18n.t("Открыть работу"),"small-btn primary",()=>location.assign("/worktrees#job="+active.worktree.id));b.disabled=active.worktree.status==="preparing";controls.append(b);}
+        else if(active.provider)controls.append(btn(active.provider.status==="planned"?DeskI18n.t("Согласовать запуск"):active.provider.status==="succeeded"?DeskI18n.t("Проверить результат"):DeskI18n.t("Открыть работу"),"small-btn primary",()=>openProviderJob(active.provider.id)));
+        else if(active.local)controls.append(btn(active.local.status==="planned"?DeskI18n.t("Согласовать запуск"):active.local.status==="succeeded"?DeskI18n.t("Проверить результат"):DeskI18n.t("Открыть работу"),"small-btn primary",()=>openLocalJob(active.local.id)));
+        else if(active.sim)controls.append(btn(DeskI18n.t("Посмотреть симуляцию"),"small-btn primary",()=>{const section=$("#task-advanced");if(section){section.open=true;section.scrollIntoView({block:"start"});}}));
+        else if(state==="running")controls.append(btn(DeskI18n.t("Записать результат"),"small-btn primary",()=>actionTask(task,"submit")));
+        else if(!specialist)controls.append(btn(DeskI18n.t("Начать этап"),"small-btn primary",()=>actionTask(task,"start")));
+        else if(!virtual&&codex&&codingStage(task,run))controls.append(btn(DeskI18n.t("Начать работу с кодом"),"small-btn primary",()=>location.assign("/worktrees#task="+task.id)));
+        else if(!virtual&&textReady)controls.append(btn(DeskI18n.t("Подготовить запуск"),"small-btn primary",()=>providerPlan(task,run)));
+        else if(virtual)controls.append(btn(DeskI18n.t("Подготовить черновик"),"small-btn primary",()=>localPlan(task,run)));
+        else controls.append(btn(DeskI18n.t("Начать этап"),"small-btn primary",()=>actionTask(task,"start")));
+        if(specialist){
+            if(active.provider?.status==="succeeded")secondary.push(btn(DeskI18n.t("Подготовить новый запрос"),"small-btn",()=>providerPlan(task,run)));if(active.local?.status==="succeeded")secondary.push(btn(DeskI18n.t("Подготовить новый черновик"),"small-btn",()=>localPlan(task,run)));
+            if(!busy){if(!virtual&&codex&&!codingStage(task,run))secondary.push(btn(DeskI18n.t("Рабочая копия Codex"),"small-btn",()=>location.assign("/worktrees#task="+task.id)));if(!virtual&&codex&&codingStage(task,run)||virtual)secondary.push(btn(DeskI18n.t("Текстовый запуск Claude/Codex"),"small-btn",()=>providerPlan(task,run)));if(virtual&&state==="running")secondary.push(btn(DeskI18n.t("Локальный черновик"),"small-btn",()=>localPlan(task,run)));secondary.push(btn(DeskI18n.t("Подготовить задание для внешней сессии"),"small-btn",()=>handoffTask(task,run)));if(virtual)secondary.push(btn(DeskI18n.t("Тестовая симуляция"),"small-btn",()=>simulateTask(task)));}
+            secondary.push(btn(DeskI18n.t("MCP-подключение"),"small-btn",()=>mcpConfig(task)),btn(DeskI18n.t("Предложить новую роль"),"small-btn",()=>proposeSpecialist(task,run)));
+        }
+        if(!busy&&state==="ready")secondary.push(btn(DeskI18n.t("Отметить начатой вручную"),"small-btn",()=>actionTask(task,"start")));
+        if(!busy&&state==="running")secondary.push(btn(DeskI18n.t("Сообщить ошибку"),"small-btn danger",()=>actionTask(task,"fail")));
+        if(!busy&&state==="ready"&&task.spec.optional)secondary.push(btn(DeskI18n.t("Пропустить"),"small-btn",()=>actionTask(task,"skip")));
+    }else if(state==="awaiting_approval")controls.append(btn(DeskI18n.t("Проверить и утвердить"),"small-btn primary",()=>actionTask(task,"approve")),btn(DeskI18n.t("На доработку"),"small-btn",()=>actionTask(task,"reject")));
+    else if(["failed","cancelled"].includes(state)){if(task.quality_verdict==="changes_required")controls.append(btn(DeskI18n.t("На доработку"),"small-btn primary",()=>actionTask(task,"rework")));else controls.append(btn(DeskI18n.t("Повторить"),"small-btn primary",()=>actionTask(task,"retry")));}
+    const latest=(data.handoffs||[]).find(h=>h.task_id===task.id);if(latest)secondary.push(btn(DeskI18n.t("Черновик"),"small-btn",()=>openHandoff(latest.id)));
+    if(["pending","ready","running","awaiting_approval"].includes(state))secondary.push(btn(DeskI18n.t("Отменить задачу"),"small-btn danger",()=>actionTask(task,"cancel")));
+    if(secondary.length){const more=el("details","task-more");more.append(el("summary","",DeskI18n.t("Еще")),put(el("div","task-more-menu"),...secondary));controls.append(more);}
+    const textBox=put(el("div","task-body"),put(el("div","task-title"),el("span","",task.spec.title),pill(task.quality_verdict==="changes_required"?DeskI18n.t("Нужна доработка"):label,style),task.spec.approval?pill(DeskI18n.t("Согласование"),"amber"):null),el("div","task-meta",task.spec.roles.join(" · ")+(task.spec.artifact?"  /  "+task.spec.artifact:"")),el("div","task-info",task.spec.deliverable));
+    if(task.spec.assignment)textBox.append(put(el("div","tags"),pill(planAssignment(task.spec.assignment),"purple"),pill(planAvailability[task.spec.assignment.availability]||task.spec.assignment.availability),task.quality_verdict?pill(task.quality_verdict==="pass"?DeskI18n.t("Проверка пройдена"):DeskI18n.t("Нужна доработка"),task.quality_verdict==="pass"?"green":"red"):null));
+    if(task.blockers.length&&state==="pending")textBox.append(el("div","task-meta",DeskI18n.t("Ждет этапы: ")+task.blockers.map(k=>k.includes("rework required")?DeskI18n.t("доработку результата"):k).join(", ")));
+    const mcpReport=data.events.find(e=>e.task_id===task.id&&e.action==="mcp_reported"&&e.detail.attempt_epoch===task.attempt+(task.status==="pending"?1:0));
+    if(mcpReport)textBox.append(el("div","task-result","MCP • "+mcpReport.detail.kind+DeskI18n.t(" (не проверено): ")+mcpReport.detail.note));
+    if(task.result)textBox.append(el("div","task-result",task.result+(task.artifact?DeskI18n.t("\nАртефакт: ")+task.artifact:"")));
+    return put(el("div","task-card"),el("div","step-num",String(task.spec.stage).padStart(2,"0")),textBox,controls);
+}
+function overview(){
+    const root=put(el("div","workflow-dashboard"),headline(DeskI18n.t("Задачи"),DeskI18n.t("Следующий шаг, исполнитель и результат в одном месте.")));
+    if(!data.runs.length){
+        root.append(put(el("div","live-empty"),el("div","empty-icon","＋"),el("h2","",DeskI18n.t("Создай первую задачу")),el("p","sub",DeskI18n.t("Опиши цель и выбери проект. Agentenda предложит команду и последовательность действий.")),btn(DeskI18n.t("Новая задача"),"primary",()=>createPlan())));
+        return root;
+    }
+    const selected=data.runs.find(x=>x.id===activeRun)||data.runs[0];activeRun=selected.id;
+    const runChoice=choice("selected_run",data.runs.map(r=>[r.id,(project(r.project_id)?.name||DeskI18n.t("Проект"))+" · "+r.title]),selected.id);
+    runChoice.setAttribute("aria-label",DeskI18n.t("Выбрать рабочий процесс"));runChoice.onchange=()=>{activeRun=runChoice.value;render();};
+    const awaiting=selected.tasks.filter(t=>t.status==="awaiting_approval"),ready=selected.tasks.filter(t=>t.status==="pending"&&t.ready),running=selected.tasks.filter(t=>t.status==="running"),failed=selected.tasks.filter(t=>["failed","cancelled"].includes(t.status));
+    const blocked=selected.tasks.filter(t=>t.status==="pending"&&!t.ready),done=selected.tasks.filter(t=>["done","skipped"].includes(t.status));
+    root.append(put(el("div","card selected-run"),put(el("div","run-header"),put(el("div"),el("span","small-label",DeskI18n.t("ТЕКУЩИЙ ПРОЦЕСС")),el("h2","",selected.title),el("span","sub",project(selected.project_id)?.name||DeskI18n.t("Проект"))),runChoice,btn(DeskI18n.t("＋ Новый"),"secondary",()=>createPlan())),put(el("div","run-progress-line"),el("strong","",selected.complete+" / "+selected.total+DeskI18n.t(" этапов")),progress(selected.complete,selected.total)),put(el("div","tags"),pill(ready.length+DeskI18n.t(" готовы"),"green"),pill(awaiting.length+DeskI18n.t(" на согласовании"),"amber"),pill(running.length+DeskI18n.t(" отмечены в работе")),failed.length?pill(failed.length+DeskI18n.t(" требуют решения"),"red"):null)));
+    const auto=providerAutoPanel(selected);if(auto)root.append(auto);
+    if(selected.orchestration){const plan=fold(DeskI18n.t("План команды · ")+selected.orchestration.kind_label,selected.id+":team-plan");put(plan,el("p","task-info",selected.orchestration.goal),selected.orchestration.constraints?el("p","sub",DeskI18n.t("Ограничения: ")+selected.orchestration.constraints):null,planSteps(selected.tasks.map(t=>t.spec)));root.append(plan);}
+    function group(title,tasks,open){
+        if(!tasks.length)return;
+        const container=open?el("div","task-group"):fold(title+" ("+tasks.length+")",selected.id+":"+title,false);
+        if(open)container.append(section(title,pill(String(tasks.length))));
+        const list=el("div","task-list");tasks.forEach(t=>list.append(taskCard(t,selected)));container.append(list);root.append(container);
+    }
+    group(DeskI18n.t("Нужно твое решение"),awaiting,true);group(DeskI18n.t("Следующий шаг"),ready,true);group(DeskI18n.t("В работе"),running,true);group(DeskI18n.t("Требуют решения"),failed,true);group(DeskI18n.t("Ожидают зависимости"),blocked,false);group(DeskI18n.t("Завершенные этапы"),done,false);
+    const virtual=!project(selected.project_id)?.path;
+    if(virtual){const automation=fold(DeskI18n.t("Автовыполнение локальных черновиков"),"run-auto:"+selected.id,false);automation.append(dispatcherPanel(selected));root.append(automation);}
+    const advanced=fold(DeskI18n.t("Дополнительные инструменты"),selected.id+":advanced",false);advanced.id="task-advanced";if((data.provider_jobs||[]).some(j=>j.run_id===selected.id))advanced.append(providerPanel(selected));if(virtual&&(data.local_jobs||[]).some(j=>j.run_id===selected.id))advanced.append(localPanel(selected));advanced.append(dynamicTeam(selected));if(virtual)advanced.append(executionPanel(selected));else advanced.append(btn(DeskI18n.t("Отдельная рабочая копия без задачи"),"secondary",()=>location.assign("/worktrees")));root.append(advanced);
+    const history=fold(DeskI18n.t("Последние события по процессу"),selected.id+":history",false);history.append(eventList(data.events.filter(e=>e.run_id===selected.id),10));root.append(history);
+    return root;
+}
+const delegationLabels={blocked:[DeskI18n.t("Исполнитель · вызов запрещен"),""],declared:[DeskI18n.t("Agent/Task объявлен"),"green"],inherited:[DeskI18n.t("Права наследуются"),"amber"],unverified:[DeskI18n.t("Права не подтверждены"),"amber"]};
+function delegationBadge(a){const [label,style]=delegationLabels[a.delegation]||delegationLabels.unverified;return pill(label,style);}
+function hierarchyPanel(){
+    const root=put(el("section","card hierarchy-panel"),section(DeskI18n.t("Как устроена команда"),pill(DeskI18n.t("Права ≠ активность"),"purple")),el("p","sub",DeskI18n.t("Уровни управления и возможности. Реальные полномочия определяет конфигурация провайдера и текущая сессия.")));
+    const step=(title,desc,tag)=>put(el("div","hierarchy-step"),put(el("div"),el("strong","",title),el("p","mini",desc)),pill(tag,"purple"));
+    root.append(put(el("div","hierarchy-layout"),step(DeskI18n.t("Владелец"),DeskI18n.t("Утверждает новые временные роли и итог задачи."),DeskI18n.t("Управление")),step(DeskI18n.t("Главная сессия / координатор"),DeskI18n.t("Может делегировать при наличии разрешенного инструмента и ограничений провайдера."),DeskI18n.t("Координация")),step(DeskI18n.t("Специалисты"),DeskI18n.t("Исполняют задачу. Вызов других агентов определяется инструментами конкретного определения."),DeskI18n.t("Исполнение")),step(DeskI18n.t("Временные специалисты"),DeskI18n.t("Назначенная роль может предложить профиль через Agentenda; дочерние предложения только после утверждения, с propose_child и в пределах лимитов."),DeskI18n.t("Создание по согласованию"))));
+    root.append(el("p","mini",DeskI18n.t("Создание профиля не означает запуск, запись файлов агента или выдачу прав. У Codex и наследуемых конфигураций разрешения не предполагаются автоматически.")));return root;
+}
+function agents(){
+    const root=put(el("div","page-stack agents-page"),headline(DeskI18n.t("Агенты"),DeskI18n.t("Выбирай роль, а Agentenda подберет нужное определение для проекта.")));
+    const filter=el("div","search role-search"),search=input("search",searchText,DeskI18n.t("Поиск по роли, модели или описанию")),providers=choice("provider",[["all",DeskI18n.t("Все провайдеры")],["claude","Claude"],["codex","Codex"]],providerFilter),scopes=choice("scope",[["all",DeskI18n.t("Все области")],["global",DeskI18n.t("Общие")],["project",DeskI18n.t("Проектные")]],scopeFilter),effectiveChoice=choice("effective",[["",DeskI18n.t("Все определения")],...data.projects.filter(p=>p.path).map(p=>[p.path,p.name])],effectiveProject);search.setAttribute("aria-label",DeskI18n.t("Поиск агента"));providers.setAttribute("aria-label",DeskI18n.t("Провайдер"));scopes.setAttribute("aria-label",DeskI18n.t("Область роли"));effectiveChoice.setAttribute("aria-label",DeskI18n.t("Определения для проекта"));filter.append(search,providers);
+    const advanced=fold(DeskI18n.t("Дополнительные фильтры"),"agent-catalog-filters",!!effectiveProject||scopeFilter!=="all");const filterNote=el("p","sub");
+    advanced.append(put(el("div","agent-advanced-fields"),field(DeskI18n.t("Область определения"),scopes),field(DeskI18n.t("Какие агенты применяются в проекте"),effectiveChoice),btn(DeskI18n.t("Сбросить"),"small-btn",()=>{scopeFilter="all";effectiveProject="";scopes.value="all";effectiveChoice.value="";display();})),el("p","mini",DeskI18n.t("Проектные определения имеют приоритет над общими для того же провайдера и роли.")));
+    const count=el("p","catalog-count"),grid=el("div","agent-grid");count.setAttribute("aria-live","polite");
+    root.append(put(el("section","section-stack role-catalog"),put(el("div","catalog-header"),el("h2","",DeskI18n.t("Каталог ролей")),put(el("div","catalog-actions"),count,btn(DeskI18n.t("Добавить каталог"),"secondary",()=>previewAgentSource()))),filter,filterNote,advanced,grid));
+    function display(){
+        grid.replaceChildren();filterNote.hidden=!effectiveProject&&scopeFilter==="all";filterNote.textContent=[effectiveProject?DeskI18n.t("Определения для: ")+(data.projects.find(p=>p.path===effectiveProject)?.name||DeskI18n.t("выбранного проекта")):null,scopeFilter!=="all"?(scopeFilter==="global"?DeskI18n.t("Только общие"):DeskI18n.t("Только проектные")):null].filter(Boolean).join(" · ");const combined=[...data.agents.map(a=>({...a,catalogOnly:false})),...(data.workspace_agents||[]).map(a=>({...a,catalogOnly:true}))];const dedup=new Map();for(const a of combined){const key=[a.provider,a.scope,a.name,a.source_path,a.digest].join("|");if(!dedup.has(key))dedup.set(key,a);}let pool=[...dedup.values()];if(effectiveProject){const scoped=pool.filter(a=>!a.scope||a.scope===effectiveProject);const overrides=new Set(scoped.filter(a=>a.scope===effectiveProject).map(a=>a.provider+"|"+a.name));pool=scoped.filter(a=>a.scope===effectiveProject||!overrides.has(a.provider+"|"+a.name));}
+        const items=pool.filter(a=>(providerFilter==="all"||a.provider===providerFilter)&&(scopeFilter==="all"||(scopeFilter==="global"?!a.scope:!!a.scope))&&(a.name+" "+a.description+" "+a.model).toLowerCase().includes(searchText.toLowerCase()));
+        const groups=new Map();for(const a of items){const variants=groups.get(a.name)||[];variants.push(a);groups.set(a.name,variants);}count.textContent=groups.size+DeskI18n.t(" ролей · ")+items.length+DeskI18n.t(" определений");
+        if(!items.length){grid.append(el("div","empty",DeskI18n.t("Нет совпадений.")));return;}
+        for(const [name,variants] of [...groups.entries()].sort((a,b)=>a[0].localeCompare(b[0]))){
+            const base=variants.find(a=>!a.scope)||variants[0],providerNames=[...new Set(variants.map(a=>a.provider))],global=variants.filter(a=>!a.scope).length,local=variants.length-global;
+            const card=put(el("div","agent-card"),put(el("div","agent-head"),labelFrame("avatar",name.slice(0,2).toUpperCase()),put(el("div"),el("div","agent-name",name),el("div","sub",DeskI18n.t("Вариантов: ")+variants.length))),el("div","agent-desc",base.description||DeskI18n.t("Описание не указано")),put(el("div","tags"),...providerNames.map(p=>pill(p==="claude"?"Claude Code":"Codex","purple")),global?pill(DeskI18n.t("Общих: ")+global,"green"):null,local?pill(DeskI18n.t("Проектных: ")+local,"amber"):null),put(el("div","tags"),...([...new Set(variants.filter(a=>!a.catalogOnly).map(a=>a.delegation||"unverified"))].map(d=>delegationBadge({delegation:d})))));
+            const detail=el("details","role-details agent-variants");detail.append(el("summary","",variants.length===1?DeskI18n.t("Определение"):DeskI18n.t("Варианты роли (")+variants.length+")"));
+            for(const a of variants){const scope=a.scope?(data.projects.find(p=>p.path===a.scope)?.name||DeskI18n.t("Проектный")):DeskI18n.t("Общая роль");const row=put(el("div","agent-variant"),el("strong","",(a.provider==="claude"?"Claude Code":"Codex")+" · "+scope),el("span","live-muted",DeskI18n.t("Модель: ")+(a.model||"inherit")),a!==base?el("p","task-info",a.description):null);
+                const health=registryReport?.entries.find(x=>agentKey(x)===agentKey(a));if(health)row.append(put(el("div","tags"),pill(({current:DeskI18n.t("Актуален"),changed:DeskI18n.t("Изменен"),missing:DeskI18n.t("Отсутствует"),added:DeskI18n.t("Новый")})[health.status]||health.status,health.status==="current"?"green":"amber"),pill(({registered:DeskI18n.t("Зарегистрирован"),missing:DeskI18n.t("Не зарегистрирован")})[health.registration]||health.registration,health.registration==="registered"?"green":"red")));row.append(put(el("div","tags"),a.catalogOnly?pill(DeskI18n.t("Только текст из каталога"),"amber"):delegationBadge(a)));if(a.tools)row.append(el("div","mini",a.tools));detail.append(row);}
+            card.append(detail);grid.append(card);
+        }
+    }
+    search.oninput=()=>{searchText=search.value;display();};providers.onchange=()=>{providerFilter=providers.value;display();};scopes.onchange=()=>{scopeFilter=scopes.value;display();};effectiveChoice.onchange=()=>{effectiveProject=effectiveChoice.value;scopeFilter="all";scopes.value="all";display();};display();const diagnostics=fold(DeskI18n.t("Устройство команды и диагностика"),"agent-diagnostics",false);diagnostics.append(hierarchyPanel(),doctorPanel());const sources=fold(DeskI18n.t("Дополнительные каталоги (")+(data.agent_sources||[]).length+")","agent-sources",false);sources.append(externalAgentCatalog());root.append(sources,diagnostics);return root;
+}
+function addWorkspaceFolder(single=false){
+    const path=input("path","",DeskI18n.t("Например, ~/Projects/Example"));path.required=true;path.maxLength=4096;
+    const fields=[field(DeskI18n.t("Абсолютный путь или путь через ~"),path),el("p","sub",single?DeskI18n.t("Регистрируется только выбранная папка. Файлы не читаются."):DeskI18n.t("Все непосредственные папки будут добавлены в реестр. Код и настройки агентов не читаются.")),el("p","mini",DeskI18n.t("В Finder выбери папку и нажми Option + Command + C, чтобы скопировать ее путь."))];
+    if(!single)fields.push(checkBox("auto",DeskI18n.t("Автоматически добавлять новые папки"),true));
+    modal(single?DeskI18n.t("Добавить отдельный проект"):DeskI18n.t("Добавить папку проектов"),fields,DeskI18n.t("Добавить"),async f=>{const r=await api(single?"/api/workspace/project":"/api/workspace/root",single?{path:f.path}:{path:f.path,auto:!!f.auto});return ()=>toast(DeskI18n.t("Добавлено: ")+(single?Number(r.added):r.added));});
+}
+async function setRoot(root,action,auto){
+    if(action==="remove"){
+        modal(DeskI18n.t("Прекратить наблюдение"),[el("p","sub",root.path),el("div","warn-box",DeskI18n.t("Папка исключается из автообнаружения. Уже зарегистрированные проекты, история и наблюдение за их сессиями сохраняются. Наблюдение за провайдерами можно отключить отдельно."))],DeskI18n.t("Отключить"),()=>api("/api/workspace/root/action",{root_id:root.id,action}));
+        return;
+    }
+    try{await api("/api/workspace/root/action",{root_id:root.id,action,auto});await refresh();toast(DeskI18n.t("Настройка сохранена"));}catch(e){toast(e.message,true);}
+}
+function previewAgentSource(initial=null){
+    const provider=choice("provider",[["claude","Claude Code · Markdown"],["codex","Codex · TOML"]],initial?.provider);
+    const path=input("path",initial?.folder||"",DeskI18n.t("Например, ~/.claude/agents"));path.required=true;
+    const projectSelect=choice("project_id",[["",DeskI18n.t("Общие для рабочего пространства")],...data.projects.filter(p=>p.path).map(p=>[p.id,p.name])],initial?.scope?data.projects.find(p=>p.path===initial.scope)?.id:"");
+    modal(DeskI18n.t("Каталог определений агентов"),[field(DeskI18n.t("Провайдер"),provider),field(DeskI18n.t("Папка с определениями"),path),field(DeskI18n.t("Область"),projectSelect),el("p","sub",DeskI18n.t("Сохраняются только метаданные роли, модели и объявленных инструментов. Исходные инструкции не хранятся. Регистрация в провайдерах не выполняется."))],DeskI18n.t("Предпросмотр"),async f=>{const r=await api("/api/workspace/agent-source/preview",f);return ()=>showAgentSourcePreview(r);});
+}
+function showAgentSourcePreview(r){
+    const list=el("div","task-result",r.names.join("\n")||DeskI18n.t("Нет подходящих определений"));
+    const fields=[el("p","sub",r.provider+" · "+r.path),el("strong","",DeskI18n.t("Найдено: ")+r.count),list];
+    for(const warning of r.warnings)fields.push(el("div","warn-box",warning));
+    fields.push(el("p","sub",DeskI18n.t("Это каталог ролей, а не установка или разрешение на запуск. Существующий реестр не изменится.")));
+    modal(DeskI18n.t("Предпросмотр каталога"),fields,r.fingerprint?DeskI18n.t("Импортировать"):DeskI18n.t("Закрыть"),async()=>{if(r.fingerprint)await api("/api/workspace/agent-source/apply",{path:r.path,provider:r.provider,project_id:r.project_id,expected:r.fingerprint});});
+}
+function externalAgentCatalog(){
+    const root=put(el("div","card workspace-card"),put(el("div","workspace-card-head"),put(el("div"),el("h2","",DeskI18n.t("Свои каталоги агентов")),el("p","sub",DeskI18n.t("Можно добавить любые папки с определениями Claude Code или Codex."))),btn(DeskI18n.t("＋ Каталог"),"secondary",()=>previewAgentSource())));
+    const sources=data.agent_sources||[],defs=data.workspace_agents||[];
+    if(!sources.length)root.append(el("div","empty",DeskI18n.t("Нет дополнительных каталогов. Можно пользоваться встроенными шаблонами.")));
+    for(const source of sources){
+        const items=defs.filter(d=>d.source_id===source.id);
+        const info=put(el("div","workspace-root-info"),el("strong","",source.folder),el("span","live-muted",(source.provider==="claude"?"Claude Code":"Codex")+" · "+(source.scope?data.projects.find(p=>p.path===source.scope)?.name||DeskI18n.t("Проект"):DeskI18n.t("Общие"))+" · "+items.length+DeskI18n.t(" определений")));
+        root.append(put(el("div","workspace-row"),info,btn(DeskI18n.t("Обновить"),"small-btn",()=>previewAgentSource(source))));
+        const details=el("details","role-details");details.append(el("summary","",DeskI18n.t("Роли (")+items.length+")"));
+        for(const a of items)details.append(put(el("div","registry-change"),el("strong","",a.name+" · "+a.model),el("p","mini",a.description),delegationBadge(a)));
+        root.append(details);
+    }
+    root.append(el("p","mini",DeskI18n.t("Роли из каталога доступны для текстовых запросов по согласованию. Для работы с кодом и автоматического запуска нужна зарегистрированная роль.")));
+    return root;
+}
+async function lifecyclePreview(provider){try{const info=await api("/api/workspace/lifecycle/preview",{provider}),area=el("textarea","prompt-area");area.readOnly=true;area.value=JSON.stringify(info.config,null,2);modal(DeskI18n.t("Подключение событий · ")+(provider==="claude"?"Claude Code":"Codex"),[el("p","sub",DeskI18n.t("Место конфигурации: ")+info.destination),el("div","warn-box",DeskI18n.t("Объедини запись с существующими hooks, не заменяя файл целиком. В Codex проверь доверие к hook через настройки клиента. Этот предпросмотр не меняет чужие конфигурации.")),area,el("p","sub",DeskI18n.t("Hook получает событие провайдера в памяти. Сохраняются только идентификаторы, роль, модель, статус и время; тексты сообщений, аргументы инструментов и результаты отбрасываются."))],DeskI18n.t("Копировать"),async()=>navigator.clipboard.writeText(area.value));}catch(e){toast(e.message,true);}}
+async function finishSetup(){try{await api("/api/workspace/finish",{});await refresh();go("live");}catch(e){toast(e.message,true);}}
+function settings(){
+    const ws=data.workspace||{initialized:false,roots:[],monitors:{}};
+    const root=put(el("div","workspace-settings"),headline(ws.initialized?DeskI18n.t("Настройки рабочего пространства"):DeskI18n.t("Добро пожаловать в Agentenda"),ws.initialized?DeskI18n.t("Выбирай свои папки и провайдеров. Настройки остаются на этом устройстве."):DeskI18n.t("Начни с любой структуры папок. Не нужно переносить проекты или менять настройки агентов.")));
+    if(!ws.initialized){
+        const ready=ws.roots.length>0||data.projects.some(p=>!!p.path);
+        const actions=ready?[btn(DeskI18n.t("Перейти к мониторингу"),"primary",finishSetup)]:[
+            btn(DeskI18n.t("Выбрать проект"),"primary",()=>addWorkspaceFolder(true)),
+            btn(DeskI18n.t("Добавить папку"),"secondary",()=>addWorkspaceFolder(false)),
+            btn(DeskI18n.t("Пока пропустить"),"setup-skip",finishSetup)];
+        root.append(put(el("div","setup-intro"),el("span","monitor-caption",DeskI18n.t("ПЕРВЫЙ ЗАПУСК")),
+            el("h2","",ready?DeskI18n.t("Папки добавлены"):DeskI18n.t("Подключи первый проект")),
+            el("p","sub",ready?DeskI18n.t("Проверь список ниже или продолжи настройку позже."):DeskI18n.t("Выбери один проект или папку с несколькими проектами. Добавить остальные можно позже.")),
+            put(el("div","setup-actions"),...actions),orbitArt()));
+    }
+    const roots=el("div","card workspace-card");
+    roots.append(put(el("div","workspace-card-head"),put(el("div"),el("h2","",DeskI18n.t("Папки проектов")),el("p","sub",DeskI18n.t("Сканируются только непосредственные папки. Никакого чтения исходного кода."))),btn(DeskI18n.t("＋ Добавить папку"),"primary",()=>addWorkspaceFolder(false))));
+    if(!ws.roots.length)roots.append(el("div","empty",DeskI18n.t("Папки для автообнаружения пока не выбраны.")));
+    for(const r of ws.roots){
+        const info=put(el("div","workspace-root-info"),el("strong","",r.path),el("span","live-muted",r.auto?DeskI18n.t("Автообнаружение включено · 10 сек."):DeskI18n.t("Только ручная проверка")));
+        const toggle=el("input");toggle.type="checkbox";toggle.checked=r.auto;toggle.setAttribute("aria-label",DeskI18n.t("Автообнаружение: ")+r.path);toggle.onchange=()=>setRoot(r,"set_auto",toggle.checked);
+        roots.append(put(el("div","workspace-row"),info,put(el("label","native-switch"),toggle,el("span","")),btn(DeskI18n.t("Отключить"),"small-btn",()=>setRoot(r,"remove"))));
+    }
+    roots.append(put(el("div","workspace-card-footer"),btn(DeskI18n.t("＋ Отдельный проект"),"secondary",()=>addWorkspaceFolder(true)),el("span","mini",DeskI18n.t("Не нужно выделять общую папку для одиночного проекта."))));
+    if(ws.initialized||ws.roots.length)root.append(roots);
+    const providers=el("div","card workspace-card");
+    providers.id="monitor-settings";
+    providers.append(put(el("div","workspace-card-head"),put(el("div"),el("h2","",DeskI18n.t("Наблюдение за провайдерами")),el("p","sub",DeskI18n.t("Включай только те клиенты, метаданные которых хочешь видеть.")))));
+    for(const [key,name,detail] of [["claude","Claude Code",DeskI18n.t("Локальный статус сессий и известных субагентов")],["codex","Codex",DeskI18n.t("Последний записанный статус turn, без доказательства живого процесса")]]){
+        const toggle=el("input");toggle.type="checkbox";toggle.checked=!!ws.monitors[key];toggle.setAttribute("aria-label",DeskI18n.t("Наблюдение за ")+name);
+        toggle.onchange=async()=>{try{await api("/api/workspace/monitors",{claude:key==="claude"?toggle.checked:!!ws.monitors.claude,codex:key==="codex"?toggle.checked:!!ws.monitors.codex});await refresh();toast(DeskI18n.t("Настройка сохранена"));}catch(e){toast(e.message,true);}};
+        providers.append(put(el("div","workspace-row"),put(el("div"),el("strong","",name),el("span","live-muted",detail)),put(el("label","native-switch"),toggle,el("span",""))));
+    }
+    root.append(providers);
+    const hooks=put(el("div","card workspace-card"),put(el("div","workspace-card-head"),put(el("div"),el("h2","",DeskI18n.t("События агентов в реальном времени")),el("p","sub",DeskI18n.t("Lifecycle hooks передают начало и завершение, без сохранения промптов. Подключение выполняется отдельно для каждого клиента.")))));
+    for(const [provider,name] of [["claude","Claude Code"],["codex","Codex"]]){const toggle=el("input");toggle.type="checkbox";toggle.checked=!!ws.lifecycle_capture?.[provider];toggle.setAttribute("aria-label",DeskI18n.t("События ")+name);toggle.onchange=async()=>{try{await api("/api/workspace/lifecycle",{provider,enabled:toggle.checked});lifecycleReading=null;await refresh();toast(DeskI18n.t("Настройка сохранена"));}catch(e){toggle.checked=!toggle.checked;toast(e.message,true);}};hooks.append(put(el("div","workspace-row"),put(el("div","workspace-root-info"),el("strong","",name),el("span","live-muted",DeskI18n.t("Нужна установка hook и разрешение клиента"))),btn(DeskI18n.t("Конфигурация"),"small-btn",()=>lifecyclePreview(provider)),put(el("label","native-switch"),toggle,el("span",""))));}const advancedSettings=fold(DeskI18n.t("Дополнительные настройки"),"workspace-advanced",false);advancedSettings.append(hooks);
+    const systemToggle=el("input");systemToggle.type="checkbox";systemToggle.checked=ws.system_monitor===true;systemToggle.setAttribute("aria-label",DeskI18n.t("Состояние компьютера"));
+    systemToggle.onchange=async()=>{try{await api("/api/workspace/system-monitor",{enabled:systemToggle.checked});systemReading=null;lastLiveFingerprint="";if(liveReport)liveReport.system={enabled:systemToggle.checked};await refresh();toast(DeskI18n.t("Настройка сохранена"));}catch(e){systemToggle.checked=!systemToggle.checked;toast(e.message,true);}};
+    advancedSettings.append(put(el("div","card workspace-card"),put(el("div","workspace-row"),put(el("div","workspace-root-info"),el("strong","",DeskI18n.t("Состояние компьютера")),el("span","live-muted",DeskI18n.t("Опциональные локальные CPU/RAM/Swap и тепловое состояние. По умолчанию выключено."))),put(el("label","native-switch"),systemToggle,el("span","")))));
+
+    const templates=put(el("div","card workspace-card"),put(el("div","workspace-card-head"),put(el("div"),el("h2","",DeskI18n.t("Встроенный стартовый процесс")),el("p","sub",DeskI18n.t("Универсальная задача · план → реализация → ревью / тестирование → приемка")))));
+    templates.append(el("p","mini",DeskI18n.t("Встроенные роли являются шаблонами задач. Они не установлены как агенты Claude/Codex и не запускаются автоматически.")));
+    const roles=el("div","setup-roles");
+    for(const a of data.builtin_roles||[])roles.append(put(el("div","setup-role"),el("strong","",a.title),el("span","live-muted",a.description)));
+    templates.append(roles,btn(DeskI18n.t("Шаблоны процессов"),"secondary",()=>go("workflows")));
+    advancedSettings.append(templates);root.append(advancedSettings,put(el("div","card workspace-card"),section(DeskI18n.t("Агенты"),btn(DeskI18n.t("Открыть каталог"),"secondary",()=>go("agents"))),el("p","sub",DeskI18n.t("Подключение и настройка определений в одном разделе."))));
+    if(!ws.initialized)root.append(put(el("div","setup-finish"),el("span","sub",DeskI18n.t("Настройки можно поменять в любое время.")),btn(DeskI18n.t("Завершить настройку"),"primary",finishSetup)));
+    return root;
+}
+function discoveryLabel(discovery){return discovery.checked_at?DeskI18n.t("Проверено: ")+timeLabel(discovery.checked_at)+DeskI18n.t(" · найдено папок: ")+(discovery.found??"—")+(discovery.new?DeskI18n.t(" · добавлено: ")+discovery.new:""):DeskI18n.t("Ожидает проверки");}
+function projects(){
+    const root=put(el("div","page-stack projects-page"),headline(DeskI18n.t("Проекты"),DeskI18n.t("Локальный реестр рабочих папок. Исходный код не сканируется.")));
+    const discovery=data.project_discovery||{},ws=data.workspace||{roots:[]};
+    const missing=new Set((discovery.missing||[]).map(p=>p.id));
+    const sync=put(el("div","card project-discovery"),put(el("div"),el("h2","",DeskI18n.t("Автообнаружение")),el("p","sub",ws.roots.length?DeskI18n.t("Автоматически: ")+ws.roots.filter(r=>r.auto).length+DeskI18n.t(" из ")+ws.roots.length+DeskI18n.t(" папок · проверка каждые 10 секунд"):DeskI18n.t("Папки для наблюдения не выбраны.")),Object.assign(el("p","mini",discoveryLabel(discovery)),{id:"discovery-checked"}),discovery.error?el("div","warn-box",discovery.error):null),put(el("div","task-actions"),btn(DeskI18n.t("Настроить"),"secondary",()=>go("settings")),btn(DeskI18n.t("↻ Проверить сейчас"),"secondary",async()=>{try{const result=await api("/api/projects/discover",{});await refresh();toast(result.error||(DeskI18n.t("Новых проектов: ")+result.new),!!result.error);}catch(e){toast(e.message,true);}})));
+    const catalog=put(el("section","section-stack project-catalog"),section(DeskI18n.t("Рабочие папки"),put(el("div","tags"),btn(DeskI18n.t("＋ Добавить проект"),"primary",()=>addWorkspaceFolder(true)),btn(DeskI18n.t("＋ Виртуальный"),"secondary",()=>{let name=input("name","",DeskI18n.t("Название проекта"));name.required=true;modal(DeskI18n.t("Новый проект"),[field(DeskI18n.t("Название"),name),el("p","sub",DeskI18n.t("Виртуальный проект в Agentenda; папки не создаются."))],DeskI18n.t("Создать"),f=>api("/api/projects",f));}))));
+    const grid=el("div","project-grid");
+    for(const p of data.projects){
+        const overrides=data.agents.filter(a=>a.scope===p.path).length,runs=data.runs.filter(r=>r.project_id===p.id);
+        const absent=missing.has(p.id);
+        const c=put(el("div","project-card"),el("div","avatar",p.name.slice(0,2).toUpperCase()),el("div","project-title",p.name),put(el("div","tags"),absent?pill(DeskI18n.t("Папка недоступна"),"amber"):p.path?pill(DeskI18n.t("Локальная папка"),"green"):pill(DeskI18n.t("Виртуальный")),pill(DeskI18n.t("Задач: ")+runs.length)));const projectDetails=fold(DeskI18n.t("Подробнее"),"project-info:"+p.id,false);projectDetails.append(el("p","mini",p.path||DeskI18n.t("Виртуальный проект без папки")),pill(DeskI18n.t("Проектных определений: ")+overrides));
+        c.dataset.project=p.id;c.tabIndex=-1;
+        if(p.path){
+            const enabled=!(ws.excluded_projects||[]).includes(p.id);
+            const toggle=el("input");toggle.type="checkbox";toggle.checked=enabled;toggle.setAttribute("aria-label",DeskI18n.t("Наблюдать проект ")+p.name);
+            toggle.onchange=async()=>{try{await api("/api/workspace/project/monitor",{project_id:p.id,enabled:toggle.checked});await refresh();toast(DeskI18n.t("Настройка наблюдения сохранена"));}catch(e){toast(e.message,true);}};
+            projectDetails.append(put(el("div","project-monitor"),el("span","live-muted",enabled?DeskI18n.t("Наблюдать сессии"):DeskI18n.t("Наблюдение выключено")),put(el("label","native-switch"),toggle,el("span",""))));
+        }
+        if(absent)c.append(el("p","mini",DeskI18n.t("История сохранена. Проверь путь перед новым процессом.")));
+        else c.append(btn(DeskI18n.t("Новая задача"),"primary",()=>createPlan(p.id)));
+        c.append(projectDetails);grid.append(c);
+    }
+    catalog.append(grid,el("p","mini",DeskI18n.t("Новые папки добавляются автоматически, пропавшие остаются в реестре. Настройки агентов обновляются отдельно: Агенты → Проверить реестр.")));root.append(catalog);if(discovery.error)root.append(el("div","warn-box",DeskI18n.t("Не удалось проверить папки. Открой дополнительные параметры.")));root.append(put(fold(DeskI18n.t("Автообнаружение и папки"),"project-discovery-settings",false),sync));return root;
+}
+function workflows(){const root=put(el("div","page-stack workflows-page"),headline(DeskI18n.t("Шаблоны процессов"),DeskI18n.t("Встроенный универсальный процесс и импортированные пользовательские процессы.")));for(const w of data.workflows){const group=put(el("section","section-stack workflow-template"),put(el("div","workflow-head"),put(el("div"),el("h2","",w.name),el("p","sub",w.stages+DeskI18n.t(" стадий · ")+w.steps.length+DeskI18n.t(" задач · ")+(w.source_path?DeskI18n.t("Импорт"):DeskI18n.t("Встроенный")))),btn(DeskI18n.t("Создать по шаблону"),"primary",()=>createRun(undefined,w.id))));const card=el("div","card");for(const s of w.steps){card.append(put(el("div","workflow-step"),stepDisc(s.stage),put(el("div","workflow-step-body"),put(el("div","task-title"),el("span","",s.title),s.approval?pill(DeskI18n.t("Согласование"),"amber"):null,s.optional?pill(DeskI18n.t("Необязательно")):null),el("div","task-meta",s.roles.join(" · ")),el("div","task-info",s.deliverable),el("div","task-meta",s.dependencies.length?DeskI18n.t("После: ")+s.dependencies.map(key=>w.steps.find(x=>x.key===key)?.title||key).join(" · "):DeskI18n.t("Можно начать сразу")))));}group.append(card);root.append(group);}root.append(el("div","warn-box",DeskI18n.t("MVP: этапы импортируются и валидируются. Визуальный редактор зависимостей и автоматический запуск агентов будут отдельными этапами.")));return root;}
+let historyReading=null,historyLoading=false,historyError="",historySignature="",historyProject="all",historyProvider="all",historySource="all";
+const historyActions={auto_provider_authorized:DeskI18n.t("Согласован автоматический маршрут"),auto_provider_queued:DeskI18n.t("Этап назначен автоматически"),auto_provider_paused:DeskI18n.t("Автомаршрут на паузе"),auto_provider_stopped:DeskI18n.t("Автомаршрут остановлен"),auto_provider_complete:DeskI18n.t("Автомаршрут завершен"),auto_provider_expired:DeskI18n.t("Срок автоматического разрешения истек"),auto_provider_active:DeskI18n.t("Автомаршрут возобновлен"),start:DeskI18n.t("Этап отмечен начатым"),submit:DeskI18n.t("Результат записан"),approve:DeskI18n.t("Этап утвержден"),reject:DeskI18n.t("Возврат на доработку"),fail:DeskI18n.t("Этап завершился ошибкой"),retry:DeskI18n.t("Запрошен повтор"),cancel:DeskI18n.t("Этап отменен"),skip:DeskI18n.t("Этап пропущен"),provider_planned:DeskI18n.t("Запрос подготовлен"),provider_queued:DeskI18n.t("Запуск согласован"),provider_running:DeskI18n.t("Агент начал работу"),provider_succeeded:DeskI18n.t("Получен черновик"),provider_failed:DeskI18n.t("Ошибка запуска"),provider_cancel_requested:DeskI18n.t("Запрошена остановка"),provider_cancelled:DeskI18n.t("Запуск остановлен"),provider_draft_adopted:DeskI18n.t("Черновик принят владельцем"),worktree_reserved:DeskI18n.t("Рабочая копия зарезервирована"),worktree_prepared:DeskI18n.t("Рабочая копия готова"),worktree_running:DeskI18n.t("Агент запущен в рабочей копии"),worktree_review_required:DeskI18n.t("Изменения ждут проверки"),worktree_failed:DeskI18n.t("Ошибка выполнения"),worktree_cancelling:DeskI18n.t("Запрошена остановка"),worktree_cancelled:DeskI18n.t("Выполнение остановлено"),worktree_obsolete:DeskI18n.t("Попытка устарела"),worktree_released:DeskI18n.t("Рабочая копия освобождена"),receipt_prepared:DeskI18n.t("Рабочая копия подготовлена"),receipt_implementation:DeskI18n.t("Запись выполнения"),receipt_reviewer:DeskI18n.t("Запись независимого ревью"),receipt_test:DeskI18n.t("Запись тестирования"),receipt_adoption:DeskI18n.t("Запись применения изменений"),hook_SessionStart:DeskI18n.t("Сессия открыта"),hook_UserPromptSubmit:DeskI18n.t("Запрос отправлен"),hook_SubagentStart:DeskI18n.t("Субагент запущен"),hook_SubagentStop:DeskI18n.t("Субагент вернул результат"),hook_Stop:DeskI18n.t("Получен сигнал завершения хода"),hook_Interrupt:DeskI18n.t("Получен сигнал прерывания"),hook_SessionEnd:DeskI18n.t("Сессия закрыта"),hook_Notification:DeskI18n.t("Запрошено разрешение"),session_observed:DeskI18n.t("Последняя запись сессии"),workflow_event:DeskI18n.t("Событие процесса"),dispatch_authorized:DeskI18n.t("Разрешена локальная обработка"),dispatch_queued:DeskI18n.t("Запланирован локальный запуск")};
+const historySources={workflow:DeskI18n.t("Журнал Agentenda"),receipt:DeskI18n.t("Запись проверки"),hook:DeskI18n.t("Сигнал провайдера"),observed:DeskI18n.t("Наблюдение")};
+const historyStates={...managedHistoryStatus(),passed:DeskI18n.t("Тест прошел"),reviewed:DeskI18n.t("Ревью получено"),failed_to_verify:DeskI18n.t("Не удалось подтвердить"),stale:DeskI18n.t("Запись устарела"),returned:DeskI18n.t("Получен сигнал возврата"),waiting:DeskI18n.t("Ожидает разрешения"),ended:DeskI18n.t("Получен сигнал закрытия"),interrupted:DeskI18n.t("Получен сигнал прерывания"),uncertain:DeskI18n.t("Статус не подтвержден"),open:DeskI18n.t("Получен сигнал запуска"),working:DeskI18n.t("Последний сигнал активности"),recorded:DeskI18n.t("Последняя запись"),attention:DeskI18n.t("Требует внимания"),idle:DeskI18n.t("Последний сигнал ожидания"),unknown:DeskI18n.t("Не подтверждено"),review_required:DeskI18n.t("Нужно проверить изменения"),not_started:DeskI18n.t("Не начато")};
+function managedHistoryStatus(){return {running:DeskI18n.t("Выполнение"),starting:DeskI18n.t("Подготовка"),cancelling:DeskI18n.t("Остановка запрошена"),needs_review:DeskI18n.t("Нужно проверить"),awaiting_approval:DeskI18n.t("Ожидает решения"),failed:DeskI18n.t("Ошибка"),interrupted_unknown:DeskI18n.t("Нет подтверждения"),needs_attention:DeskI18n.t("Нужна проверка"),obsolete:DeskI18n.t("Устарело"),prepared:DeskI18n.t("Подготовлено"),applied:DeskI18n.t("Изменения применены"),released:DeskI18n.t("Освобождено"),cancelled:DeskI18n.t("Остановлено")};}
+function historyProviderName(p){return {codex:"Codex",claude:"Claude Code",local:DeskI18n.t("Локально"),manual:"Agentenda"}[p]||"Agentenda";}
+function historyOpen(e){if(e.job_kind==="worktree"&&/^[a-f0-9]{32}$/.test(e.job_id||"")){location.assign("/worktrees#job="+e.job_id);return;}if(e.job_kind==="provider"&&/^[a-f0-9]{16}$/.test(e.job_id||""))return openProviderJob(e.job_id);if(e.job_kind==="local"&&/^[a-f0-9]{16}$/.test(e.job_id||""))return openLocalJob(e.job_id);if(e.run_id&&data.runs.some(r=>r.id===e.run_id)){activeRun=e.run_id;go("overview");}}
+function historyRow(e){const title=historyActions[e.action]||actions[e.action]||eventLabels[e.action]||DeskI18n.t("Событие процесса");const time=new Date(e.at).toLocaleTimeString(DeskI18n.locale,{hour:"2-digit",minute:"2-digit",second:"2-digit"}),meta=[e.project_name,historyProviderName(e.provider),e.role==="Implementation"?DeskI18n.t("Разработчик"):e.role==="main"?DeskI18n.t("Главная сессия"):e.role].filter(Boolean).join(" · ");const status=e.source==="receipt"&&e.status==="passed"&&!e.verified?DeskI18n.t("Запись без подтверждения"):historyStates[e.status||e.state];const source=historySources[e.source]||DeskI18n.t("Запись");const content=put(el("div","history-copy"),el("strong","",title),e.title?el("span","history-task",e.task_id?displayTaskTitle(e.run_id,e.task_id,e.title):e.title):null,el("span","history-meta",meta),el("span","history-meta",[source,e.session_id?DeskI18n.t("Сессия ")+e.session_id.slice(0,8):null,e.agent_id?DeskI18n.t("Агент ")+e.agent_id.slice(0,8):null].filter(Boolean).join(" · ")));
+ const evidence=put(el("div","history-evidence"),status?pill(status,["failed","interrupted_unknown","needs_attention","failed_to_verify","stale","uncertain"].includes(e.status||e.state)?"amber":""):null,e.test_kind?el("span","mini",e.test_kind):null,e.freshness==="not_rechecked"?el("span","mini",DeskI18n.t("Актуальность не перепроверена")):null,e.verified===true&&e.freshness!=="not_rechecked"?el("span","mini",DeskI18n.t("Есть подтвержденная запись")):null);const canOpen=(e.job_id&&["worktree","provider","local"].includes(e.job_kind))||(e.run_id&&data.runs.some(r=>r.id===e.run_id));return put(el("article","history-row"),el("time","history-time",time),content,evidence,canOpen?btn(DeskI18n.t("Открыть"),"small-btn",()=>historyOpen(e)):null);}
+function activity(){const root=put(el("div","page-stack activity-page"),put(el("div","history-header"),headline(DeskI18n.t("История"),DeskI18n.t("Что произошло с задачами и агентами по всем проектам.")),btn(historyLoading?DeskI18n.t("Обновление…"):DeskI18n.t("Обновить"),"secondary",loadHistory)));if(historyError)root.append(el("div","warn-box",DeskI18n.t("Не удалось обновить историю. ")+(historyReading?DeskI18n.t("Показаны данные последней проверки."):DeskI18n.t("Попробуй обновить."))));if(!historyReading)return put(root,el("div","card empty",historyError?DeskI18n.t("История недоступна."):DeskI18n.t("Загружаем историю…")));const r=historyReading,events=r.events;const projects=new Map(data.projects.map(p=>[p.id,p.name]));for(const e of events)if(e.project_id&&!projects.has(e.project_id))projects.set(e.project_id,e.project_name);
+ const p=choice("history_project",[["all",DeskI18n.t("Все проекты")],...projects],historyProject),provider=choice("history_provider",[["all",DeskI18n.t("Все провайдеры")],["codex","Codex"],["claude","Claude Code"],["local",DeskI18n.t("Локально")],["manual","Agentenda"]],historyProvider),source=choice("history_source",[["all",DeskI18n.t("Все события")],["workflow",DeskI18n.t("Процессы Agentenda")],["receipt",DeskI18n.t("Записи проверок")],["hook",DeskI18n.t("Сигналы провайдеров")],["observed",DeskI18n.t("Наблюдения сессий")]],historySource);p.setAttribute("aria-label",DeskI18n.t("Проект"));provider.setAttribute("aria-label",DeskI18n.t("Провайдер"));source.setAttribute("aria-label",DeskI18n.t("Тип записи"));p.onchange=()=>{historyProject=p.value;render();};provider.onchange=()=>{historyProvider=provider.value;render();};source.onchange=()=>{historySource=source.value;render();};root.append(put(el("div","history-filters card"),field(DeskI18n.t("Проект"),p),field(DeskI18n.t("Провайдер"),provider),field(DeskI18n.t("Тип записи"),source),btn(DeskI18n.t("Сбросить"),"small-btn",()=>{historyProject=historyProvider=historySource="all";render();})));
+ const selected=events.filter(e=>(historyProject==="all"||e.project_id===historyProject)&&(historyProvider==="all"||e.provider===historyProvider)&&(historySource==="all"||e.source===historySource));root.append(put(el("div","history-summary"),el("strong","",selected.length+DeskI18n.t(" из ")+events.length+DeskI18n.t(" записей")),Object.assign(el("span","mini",r.truncated?DeskI18n.t("Ограниченная выборка · последние ")+r.limit:DeskI18n.t("Обновлено: ")+timeLabel(r.checked_at)),{id:"history-checked"})));if(r.missing_sources.length)root.append(el("p","sub",DeskI18n.t("Не все внешние источники доступны: ")+r.missing_sources.map(historyProviderName).join(", ")+"."));if(!selected.length)root.append(put(el("div","card empty"),el("h2","",DeskI18n.t("Пока нет записей по этим фильтрам")),el("p","sub",DeskI18n.t("Создай задачу или дождись событий подключенного провайдера."))));
+ let day=null,group=null;for(const e of selected){const next=new Date(e.at).toLocaleDateString(DeskI18n.locale,{weekday:"long",day:"numeric",month:"long",year:"numeric"});if(next!==day){day=next;group=put(el("section","history-day card"),el("h2","",day));root.append(group);}group.append(historyRow(e));}root.append(put(fold(DeskI18n.t("О достоверности истории"),"history-explanation"),el("p","sub",DeskI18n.t("Журнал Agentenda хранит действия процесса. Записи в рабочих копиях показывают время сохранения результата, а наблюдения внешних сессий — только последний доступный сигнал. Новые сигналы сохраняются после включения сбора; до 5 000 событий, без промптов и ответов. История не доказывает успешное завершение агента."))));return root;}
+async function loadHistory(){if(page!=="activity"||historyLoading||$("#modal").open||document.activeElement?.matches("#content select"))return;historyLoading=true;let changed=false;try{const next=await api("/api/history",{}),sig=JSON.stringify({...next,checked_at:null});changed=sig!==historySignature||!!historyError;historyReading=next;historySignature=sig;historyError="";}catch(e){changed=e.message!==historyError;historyError=e.message;}finally{historyLoading=false;if(page==="activity"&&changed){if(document.activeElement?.matches("#content select"))historySignature="";else render();}else if(page==="activity"&&historyReading&&!historyReading.truncated){const t=$("#history-checked");if(t)t.textContent=DeskI18n.t("Обновлено: ")+timeLabel(historyReading.checked_at);}}}
+
+let lifecycleReading=null,lifecycleLoading=false,lifecycleSignature="";
+let managedReading=null,managedLoading=false,managedError="",managedSignature="";
+let systemReading=null,systemLoading=false,liveReport=null,liveLoading=false,liveError="",liveScope="current",liveProject="all",liveProvider="all",lastLiveFingerprint="";
+const detailPreferences=new Map();
+const isLiveWorking=s=>s.observation==="working";
+const isLiveRecorded=s=>s.observation==="recorded"||s.agents.some(a=>a.observation==="recorded");
+const isLiveAttention=s=>s.observation==="attention"||s.agents.some(a=>a.observation==="attention");
+const isLiveStale=s=>s.observation==="stale"||s.agents.some(a=>a.observation==="stale")||(s.provider==="Claude Code"&&s.observation==="unverified"&&!['absent','mismatch'].includes(s.process_identity)&&["running","busy","working","starting","waiting","waiting_for_input","waiting_for_permission"].includes(s.provider_status));
+const isLiveRelevant=s=>isLiveWorking(s)||isLiveRecorded(s)||isLiveAttention(s);
+const isLiveCheck=s=>!isLiveRelevant(s)&&isLiveStale(s);
+const agentTerminal=a=>["finished","stopped","failed"].includes(a.status);
+const liveStatuses={idle:DeskI18n.t("Неактивна"),running:DeskI18n.t("В работе"),busy:DeskI18n.t("В работе"),working:DeskI18n.t("В работе"),waiting:DeskI18n.t("Ожидает"),waiting_for_input:DeskI18n.t("Нужен ввод"),waiting_for_permission:DeskI18n.t("Нужно разрешение"),starting:DeskI18n.t("Запуск"),completed:DeskI18n.t("Завершена"),failed:DeskI18n.t("Ошибка"),unknown:DeskI18n.t("Неизвестно"),recorded_in_progress:DeskI18n.t("В работе · по записи"),recorded_stale:DeskI18n.t("Запись устарела"),recorded_completed:DeskI18n.t("Последний шаг завершен"),recorded_interrupted:DeskI18n.t("Прервано"),recorded_failed:DeskI18n.t("Последний шаг: ошибка")};
+function currentTime(value){if(!value)return "—";const d=new Date(value);return Number.isNaN(d.getTime())?"—":d.toLocaleTimeString(DeskI18n.locale,{hour:"2-digit",minute:"2-digit",second:"2-digit"});}
+function updateLiveClock(){const clock=$("#live-checked");if(clock&&liveReport)clock.textContent=DeskI18n.t("Обновлено в ")+currentTime(liveReport.checked_at);}
+async function loadLive(){
+    if(liveLoading)return;liveLoading=true;
+    try{
+        const next=await api("/api/live",{}),fingerprint=JSON.stringify({...next,checked_at:null,system:null,system_enabled:next.system?.enabled===true});
+        const changed=fingerprint!==lastLiveFingerprint||!!liveError;
+        liveReport=next;if(next.system&&(!systemReading||next.system.enabled!==systemReading.enabled||String(next.system.checked_at)>=String(systemReading.checked_at)))systemReading=next.system;lastLiveFingerprint=fingerprint;liveError="";
+        updateLiveBadge();
+        if(page==="live"){if(changed||!$("#live-checked")){if(document.activeElement?.matches("#content input,#content select,#content textarea")&&!$("#modal").open){lastLiveFingerprint="";}else render();}else updateLiveClock();paintSystem();paintLifecycle();}
+    }catch(e){liveError=e.message;updateLiveBadge();if(page==="live")render();}
+    finally{liveLoading=false;}
+}
+const managedActive=new Set(["running","starting","cancelling"]),managedAttention=new Set(["needs_review","awaiting_approval","failed","interrupted_unknown","needs_attention","obsolete"]);
+const managedLabels={running:[DeskI18n.t("Выполняется"),"green"],starting:[DeskI18n.t("Готовится / в очереди"),"purple"],cancelling:[DeskI18n.t("Останавливается"),"amber"],needs_review:[DeskI18n.t("Нужно проверить"),"amber"],awaiting_approval:[DeskI18n.t("Нужно твое решение"),"amber"],failed:[DeskI18n.t("Ошибка"),"red"],interrupted_unknown:[DeskI18n.t("Нет подтверждения работы"),"amber"],needs_attention:[DeskI18n.t("Нужна проверка"),"amber"],obsolete:[DeskI18n.t("Попытка устарела"),"amber"],prepared:[DeskI18n.t("Готово к запуску"),"purple"],applied:[DeskI18n.t("Принято · staged"),"green"],released:[DeskI18n.t("Задача освобождена"),""],cancelled:[DeskI18n.t("Остановлено"),""]};
+const managedActions={start_execution:DeskI18n.t("Рабочая копия готова — согласуй запуск"),approve_execution:DeskI18n.t("Согласуй точный запрос"),review_patch:DeskI18n.t("Посмотри изменения, тесты и ревью"),review_draft:DeskI18n.t("Проверь черновик перед передачей"),record_task_result:DeskI18n.t("Запиши принятый результат в задачу"),approve_task:DeskI18n.t("Утверди этап в процессе"),inspect_execution:DeskI18n.t("Проверь состояние и частичный результат"),inspect_checks:DeskI18n.t("Проверь результаты тестов и ревью"),inspect_adoption:DeskI18n.t("Проверь состояние исходного проекта"),inspect_obsolete:DeskI18n.t("Остались материалы старой попытки")};
+function managedProvider(j){if(j.kind==="worktree")return j.stage==="reviewer"?DeskI18n.t("Codex · независимое ревью"):j.stage==="test"?DeskI18n.t("Локальные тесты"):j.stage==="adoption"?DeskI18n.t("Agentenda · принятие"):j.stage==="owner"?DeskI18n.t("Agentenda · решение владельца"):DeskI18n.t("Codex · рабочая копия");return j.provider==="local"?DeskI18n.t("Ollama · локально"):providerTitle(j.provider)+DeskI18n.t(" · текстовый запрос");}
+function managedMatches(j){return (liveProject==="all"||j.project_id===liveProject)&&(liveProvider==="all"||liveProvider==="Codex"&&(j.kind==="worktree"||j.provider==="codex")||liveProvider==="Claude Code"&&j.provider==="claude"||liveProvider==="Local"&&j.provider==="local");}
+function managedScope(j){if(liveScope==="all")return true;if(liveScope==="check")return managedAttention.has(j.status);return managedActive.has(j.status)||managedAttention.has(j.status)||j.status==="prepared";}
+function updateLiveBadge(){const external=!liveError&&liveReport?liveReport.projects.flatMap(p=>p.sessions).filter(isLiveRelevant).length:0;const managed=!managedError&&managedReading?managedReading.summary.running+managedReading.summary.attention+managedReading.summary.prepared:0;const badge=$("#live-count");if(badge){badge.textContent=liveReport||managedReading?external+managed:"—";badge.title=DeskI18n.t("Текущая работа и решения по всем наблюдаемым и управляемым задачам");}}
+function durationLabel(n){if(!Number.isFinite(n))return "";const seconds=Math.floor(n);return seconds>=60?Math.floor(seconds/60)+DeskI18n.t(" мин ")+seconds%60+DeskI18n.t(" сек"):seconds+DeskI18n.t(" сек");}
+async function openManaged(j){
+    if(j.pending_action==="approve_task"&&j.run_id){await refresh();activeRun=j.run_id;go("overview");return;}
+    if(j.kind==="worktree"&&j.project_id&&/^\/worktrees#job=[a-f0-9]{32}$/.test(j.href||"")){location.assign(j.href);return;}
+    if(j.kind==="provider")return openProviderJob(j.id);if(j.kind==="local")return openLocalJob(j.id);
+}
+function managedJobRow(j){
+    const [label,style]=managedLabels[j.status]||[DeskI18n.t("Неизвестно"),"amber"],time=durationLabel(j.elapsed_seconds),progress=j.progress||{};
+    const title=displayTaskTitle(j.run_id,j.task_id,j.task_title)||DeskI18n.t("Отдельная рабочая копия"),role=j.stage==="reviewer"?DeskI18n.t("Независимый ревьюер"):j.stage==="test"?DeskI18n.t("Проверка"):j.stage==="owner"?DeskI18n.t("Владелец"):j.role==="Implementation"?DeskI18n.t("Разработчик"):j.role;
+    const meta=put(el("div","managed-job-meta"),el("strong","",title),el("span","live-muted",j.project_name+" · "+role),el("span","mini",managedProvider(j)));
+    const state=put(el("div","managed-job-state"),pill(managedError?DeskI18n.t("Снимок устарел"):label,managedError?"amber":style),time?el("span","live-muted",time):null);
+    const facts=[];if(j.stage==="implementation"){if(Number.isInteger(progress.commands_completed))facts.push(DeskI18n.t("Команд завершено: ")+progress.commands_completed);if(Number.isInteger(progress.file_events))facts.push(DeskI18n.t("Событий изменений: ")+progress.file_events);}
+    if(j.review?.some(x=>x.status==="reviewed"))facts.push(DeskI18n.t("Есть отчет ревью"));if(j.tests?.some(x=>x.status==="passed"&&x.recorded_verified))facts.push(DeskI18n.t("Есть успешная запись теста"));
+    if(j.review?.some(x=>x.freshness==="not_rechecked")||j.tests?.some(x=>x.freshness==="not_rechecked"))facts.push(DeskI18n.t("Актуальность проверок — при открытии"));
+    if(facts.length)state.append(el("span","mini",facts.join(" · ")));
+    const action=el("div","managed-job-action");if(j.kind!=="worktree"||j.project_id){const b=btn(managedAttention.has(j.status)?DeskI18n.t("Проверить"):j.status==="prepared"?DeskI18n.t("Открыть запуск"):DeskI18n.t("Открыть"),"small-btn",()=>openManaged(j).catch(e=>toast(e.message,true)));b.dataset.agent="managed-"+j.id;action.append(b);}
+    const root=put(el("article","managed-job-row"),meta,state,action);if(j.pending_action)root.append(el("p","managed-next",managedActions[j.pending_action]||DeskI18n.t("Открой задачу для проверки")));return root;
+}
+function managedLivePanel(){
+    const r=managedReading,root=el("section","card managed-live-panel");root.id="managed-live-panel";
+    root.append(put(el("div","managed-live-heading"),put(el("div"),el("h2","",DeskI18n.t("Работа Agentenda")),el("p","sub",DeskI18n.t("Запущенные здесь задачи, ожидание согласования и результат."))),btn(DeskI18n.t("Новая задача"),"small-btn",()=>createPlan())));
+    if(managedError)root.append(el("div","warn-box",DeskI18n.t("Не удалось обновить управляемые задачи. Последний снимок не подтверждает текущую работу.")));
+    if(!r)return put(root,el("p","sub",DeskI18n.t("Загрузка задач…")));
+    const scoped=r.jobs.filter(managedMatches),active=scoped.filter(j=>managedActive.has(j.status)),attention=scoped.filter(j=>managedAttention.has(j.status)),prepared=scoped.filter(j=>j.status==="prepared");
+    root.append(put(el("div","tags"),pill(active.length+DeskI18n.t(" в ходе"),active.length?"green":""),pill(attention.length+DeskI18n.t(" ждут решения"),attention.length?"amber":""),pill(prepared.length+DeskI18n.t(" готовы"))));
+    const selected=scoped.filter(managedScope);if(!selected.length)root.append(el("p","sub",scoped.length?DeskI18n.t("Нет задач с выбранным статусом."):DeskI18n.t("Здесь появятся запуски Agentenda и результаты, которые нужно проверить.")));
+    for(const [title,items] of [[DeskI18n.t("Нужно твое решение"),selected.filter(j=>managedAttention.has(j.status))],[DeskI18n.t("В ходе"),selected.filter(j=>managedActive.has(j.status))],[DeskI18n.t("Готовы к запуску"),selected.filter(j=>j.status==="prepared")]])if(items.length){const group=put(el("div","managed-live-group"),el("h3","small-label",title));for(const j of items)group.append(managedJobRow(j));root.append(group);}
+    const terminal=selected.filter(j=>!managedActive.has(j.status)&&!managedAttention.has(j.status)&&j.status!=="prepared");if(terminal.length){const group=put(el("div","managed-live-group"),el("h3","small-label",DeskI18n.t("Последние завершенные")));for(const j of terminal.slice(0,20))group.append(managedJobRow(j));root.append(group);}
+    if(r.truncated)root.append(el("p","mini",DeskI18n.t("Показана ограниченная сводка; остальные результаты доступны в истории.")));return root;
+}
+function paintManaged(){const panel=$("#managed-live-panel");if(panel&&page==="live")replaceView(panel,managedLivePanel());}
+async function loadManagedLive(){if(managedLoading||page!=="live"||$("#modal").open)return;managedLoading=true;try{const next=await api("/api/managed-live",{}),sig=JSON.stringify({...next,observed_at:null}),changed=sig!==managedSignature||!!managedError;managedReading=next;managedSignature=sig;managedError="";updateLiveBadge();if(changed)paintManaged();}catch(e){managedError=e.message;updateLiveBadge();paintManaged();}finally{managedLoading=false;}}
+const symbolPaths={
+    projects:["M4 7.5c0-1.1.9-2 2-2h4l2 2h6c1.1 0 2 .9 2 2v7c0 1.1-.9 2-2 2H6c-1.1 0-2-.9-2-2z"],
+    session:["M4 12h4l2.5-5 3 10 2.5-5H20","M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"],
+    attention:["M12 8v4m0 4h.01","M10.3 4.7 3.5 17a1.8 1.8 0 0 0 1.6 2.7h13.8a1.8 1.8 0 0 0 1.6-2.7L13.7 4.7a1.9 1.9 0 0 0-3.4 0z"],
+    agents:["M4.5 18v-1.5a4 4 0 0 1 4-4h3a4 4 0 0 1 4 4V18M16.5 6a3 3 0 0 1 0 5.2M17 13.5a4 4 0 0 1 2.5 3.5v1"]
+};
+function symbol(name){
+    const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
+    for(const [k,v] of Object.entries({viewBox:"0 0 24 24",fill:"none",stroke:"currentColor","stroke-width":"1.7","stroke-linecap":"round","stroke-linejoin":"round","aria-hidden":"true"}))svg.setAttribute(k,v);
+    if(name==="agents"){const circle=document.createElementNS("http://www.w3.org/2000/svg","circle");circle.setAttribute("cx","10");circle.setAttribute("cy","8");circle.setAttribute("r","3");svg.append(circle);}
+    for(const d of symbolPaths[name]||[]){const path=document.createElementNS("http://www.w3.org/2000/svg","path");path.setAttribute("d",d);svg.append(path);}
+    return svg;
+}
+function statLive(label,value,note,kind,icon){
+    return put(el("div","live-kpi "+(kind||"")),put(el("div","kpi-header"),el("span","live-kpi-label",label),put(el("span","kpi-icon "+icon),symbol(icon))),el("strong","live-kpi-value",String(value)),el("span","live-kpi-note",note));
+}
+function statusDot(label,kind){
+    return put(el("span","live-status "+kind),el("span","status-dot"),el("span","frame-label",label));
+}
+function shortId(value){return String(value||"").slice(0,8);}
+function fold(title,key,defaultOpen=false){
+    const d=el("details","live-fold");d.dataset.key=key;
+    d.open=detailPreferences.has(key)?detailPreferences.get(key):defaultOpen;
+    d.addEventListener("toggle",()=>detailPreferences.set(key,d.open));
+    d.append(el("summary","",title));return d;
+}
+const roleNames=new Map(Object.entries({
+    design_review:DeskI18n.t("Дизайнер интерфейса"),product_review:DeskI18n.t("Продакт-менеджер"),
+    graph_ui:DeskI18n.t("Дизайнер графа"),visual_ui:DeskI18n.t("UX/UI-дизайнер"),product_time:DeskI18n.t("Продакт-менеджер"),
+    ux_ui:DeskI18n.t("UX/UI-дизайнер"),product_designer:DeskI18n.t("Продуктовый дизайнер"),designer:DeskI18n.t("Дизайнер"),
+    pm:DeskI18n.t("Продакт-менеджер"),product_manager:DeskI18n.t("Продакт-менеджер"),illustrator:DeskI18n.t("Иллюстратор"),
+    navigation:DeskI18n.t("Навигация"),interaction:DeskI18n.t("Взаимодействие"),reviewer:DeskI18n.t("Ревьюер"),tester:DeskI18n.t("Тестировщик"),
+    engineer:DeskI18n.t("Инженер"),architect:DeskI18n.t("Архитектор")
+}));
+function agentIdentity(a){
+    const raw=a.role&&a.role!=="unknown"?a.role:"";
+    const role=roleNames.get(raw.replaceAll("-","_"))||raw.replaceAll("_"," ");
+    const name=a.name&&a.name!=="unknown"?a.name:"";
+    return {name:name||role||DeskI18n.t("Агент ")+shortId(a.id||a.agent),role:name?role:""};
+}
+function editAgentTask(a){
+    const title=input("title",a.task_label||"",a.task||DeskI18n.t("Кратко опиши задачу"));
+    title.maxLength=180;
+    modal(agentIdentity(a).name,[field(DeskI18n.t("Задача этого запуска"),title),el("p","sub",DeskI18n.t("Подпись сохранится на этом Mac. Очисти поле, чтобы удалить её."))],DeskI18n.t("Сохранить"),
+        async f=>{await api("/api/live/label",{agent_id:a.id,turn_id:a.turn_id,title:f.title});await loadLive();});
+}
+function agentLine(a,depth,s){
+    const {name,role}=agentIdentity(a);
+    const kind=a.status==="finished"?"done":a.status==="recorded"?"recorded":["failed","stale"].includes(a.status)?"attention":"unknown";
+    const text=liveError?DeskI18n.t("Снимок"):agentState(a);
+    const avatar=agentSeal(a.id);
+    const row=el("article","crew-card "+(liveError?"idle":kind));
+    const open=btn("","crew-open",()=>showAgent(a,s));
+    open.dataset.agent="view:"+a.id;
+    open.setAttribute("aria-label",DeskI18n.t("Подробнее · ")+name);
+    open.setAttribute("aria-haspopup","dialog");
+    row.append(open);
+    const header=put(el("div","crew-head"),avatar,put(el("div","crew-person"),el("strong","",name),el("span","",role||"ID "+shortId(a.id))),statusDot(text,liveError?"idle":kind));
+    const task=a.task_label||a.task;
+    const detail=el("div","crew-task",task|| (a.activity?DeskI18n.t("Последнее действие · ")+a.activity:DeskI18n.t("Задача не указана")));
+    if(a.turn_id){
+        const edit=btn("","crew-edit",()=>editAgentTask(a));
+        const icon=inkShape(edit,"svg",{viewBox:"0 0 24 24",width:16,height:16,fill:"none",stroke:"currentColor","stroke-width":1.6,"stroke-linejoin":"round","aria-hidden":"true"});
+        inkShape(icon,"path",{d:"M4 20l1-5L16 4a2.8 2.8 0 014 4L9 19zM14 6l4 4"});
+        edit.setAttribute("aria-label",DeskI18n.t("Изменить подпись задачи · ")+name);
+        edit.dataset.agent="edit:"+a.id;
+        detail.append(edit);
+    }
+    const meta=[a.model!=="unknown"&&a.model,task&&a.activity,a.relationship==="unlinked"&&DeskI18n.t("Нет связи с родителем"),depth>1&&DeskI18n.t("Родитель ")+shortId(a.parent_id)].filter(Boolean);
+    return put(row,header,detail,put(el("div","crew-foot"),el("span","",meta.join(" · ")),el("time","",timeLabel(a.updated_at)||"—")));
+}
+function agentState(a){
+    return {finished:DeskI18n.t("Завершён"),not_finished:DeskI18n.t("Нет финала"),recorded:DeskI18n.t("В работе · по записи"),stale:DeskI18n.t("Запись устарела"),stopped:DeskI18n.t("Остановлен"),failed:DeskI18n.t("Ошибка")}[a.status]||DeskI18n.t("Нет статуса");
+}
+function showAgent(a,s){
+    const panel=el("dialog","agent-drawer");
+    const dismiss=btn("×","drawer-close",()=>panel.close());
+    dismiss.setAttribute("aria-label",DeskI18n.t("Закрыть"));
+    const body=el("div","drawer-body");
+    const edit=btn(DeskI18n.t("Изменить подпись задачи"),"secondary",()=>{panel.close();editAgentTask(a);});
+    panel.append(put(el("div","drawer-bar"),el("span","",DeskI18n.t("Сведения об агенте")),dismiss),body,edit);
+    panel.setAttribute("aria-labelledby","drawer-name");
+    const opener=document.activeElement;
+    const source=opener?.dataset.agent||"view:"+a.id;
+    let stale=!!liveError;
+    const notice=el("span","mini");
+    notice.setAttribute("role","status");
+    panel.insertBefore(notice,body);
+    function paint(){
+        const who=agentIdentity(a);
+        const title=el("h2","",who.name);
+        title.id="drawer-name";
+        const parent=s.agents.find(x=>x.id===a.parent_id);
+        const info=el("dl","drawer-info");
+        const exact=t=>t?new Date(t).toLocaleString(DeskI18n.locale):"";
+        for(const [label,value] of [
+            [DeskI18n.t("Источник"),s.provider],[DeskI18n.t("Модель"),a.model!=="unknown"&&a.model],
+            [DeskI18n.t("Сессия"),s.title],[DeskI18n.t("Родитель"),parent?agentIdentity(parent).name:a.relationship==="unlinked"?DeskI18n.t("Связь неизвестна"):DeskI18n.t("Главная сессия")],
+            [DeskI18n.t("Начало"),exact(a.started_at)],[DeskI18n.t("Завершение"),exact(a.completed_at)],
+            [DeskI18n.t("Последний сигнал"),!a.completed_at&&exact(a.updated_at)],[DeskI18n.t("Последнее действие"),a.activity]
+        ])if(value)info.append(el("dt","",label),el("dd","",value));
+        body.replaceChildren(agentSeal(a.id),title,el("p","sub",who.role||"ID "+shortId(a.id)),
+            stale?statusDot(DeskI18n.t("Снимок · нет свежих данных"),"idle"):statusDot(agentState(a),a.status==="recorded"?"recorded":a.status==="finished"?"done":"idle"),
+            el("h3","",a.task_label?DeskI18n.t("Подпись задачи"):DeskI18n.t("Задача")),
+            el("p","drawer-task",a.task_label||a.task||DeskI18n.t("Источник не передал название задачи.")),info);
+        if(s.provider==="Codex")body.append(el("p","mini",DeskI18n.t("Статус основан на записях Codex. Запуск процесса отдельно не проверяется.")));
+        edit.hidden=!a.turn_id;
+    }
+    function sync(){
+        const session=liveReport?.projects.flatMap(p=>p.sessions).find(x=>x.session_id===s.session_id&&x.provider===s.provider);
+        const next=session?.agents.find(x=>x.id===a.id);
+        const missing=!!liveError||!next;
+        if(missing!==stale||(!missing&&JSON.stringify(next)!==JSON.stringify(a))){
+            stale=missing;
+            notice.textContent=stale?DeskI18n.t("Обновление недоступно"):next.turn_id!==a.turn_id?DeskI18n.t("Показано новое задание агента"):"";
+            if(!stale){a=next;s=session;}
+            paint();
+        }
+    }
+    panel.onclick=e=>{if(e.target===panel&&e.clientX<panel.getBoundingClientRect().left)panel.close();};
+    const timer=setInterval(sync,2000);
+    panel.onclose=()=>{
+        clearInterval(timer);panel.remove();
+        if(!opener?.isConnected&&!document.querySelector("dialog[open]"))
+            (document.querySelector('[data-agent="'+CSS.escape(source)+'"]')||
+                $('.crew-modes [aria-pressed="true"]')||$(".dashboard-heading-actions button"))?.focus({preventScroll:true});
+    };
+    paint();document.body.append(panel);panel.showModal();
+}
+function teamTree(s){
+    const tree=el("div","crew-grid"),byParent=new Map(),seen=new Set();
+    const lead=put(el("div","crew-lead"),el("strong","",DeskI18n.t("Команда ")+s.provider),el("span","",String(s.agents.length)));
+    const controls=el("div","crew-modes");
+    controls.setAttribute("role","group");
+    controls.setAttribute("aria-label",DeskI18n.t("Вид команды"));
+    const key="layout:"+s.session_id;
+    function choose(mode){
+        detailPreferences.set(key,mode);
+        tree.classList.toggle("as-rows",mode==="list");
+        for(const b of controls.children)b.setAttribute("aria-pressed",String(b.dataset.mode===mode));
+        for(const card of tree.querySelectorAll(".crew-card"))card.hidden=mode==="graph";
+        const previous=tree.querySelector(".crew-map");
+        if(mode==="graph"&&!previous)tree.append(put(el("div","crew-map"),teamGraph(s)));
+        else if(previous)previous.hidden=mode!=="graph";
+    }
+    for(const [mode,label] of [["cards",DeskI18n.t("Карточки")],["list",DeskI18n.t("Список")],["graph",DeskI18n.t("Граф")]]){
+        const b=btn(label,"",()=>choose(mode));
+        b.dataset.mode=mode;b.dataset.agent=key+mode;controls.append(b);
+    }
+    lead.append(controls);
+    tree.append(lead,teamTimeline(s));
+    for(const a of s.agents){const key=a.parent_id||null;const list=byParent.get(key)||[];list.push(a);byParent.set(key,list);}
+    function draw(a,depth){
+        if(seen.has(a.id))return;
+        seen.add(a.id);
+        tree.append(agentLine(a,depth,s));
+        for(const child of byParent.get(a.id)||[])draw(child,depth+1);
+    }
+    for(const a of byParent.get(null)||[])draw(a,1);
+    for(const a of s.agents)if(!seen.has(a.id))draw(a,1);
+    if(revealTeam){
+        detailPreferences.set(key,location.hash==="#graph"?"graph":"cards");
+        tree.querySelector(".crew-timeline").open=location.hash==="#timeline";
+    }
+    choose(detailPreferences.get(key)||"cards");
+    return tree;
+}
+
+function liveSession(p,s){
+    const working=isLiveWorking(s),needs=isLiveAttention(s),recorded=isLiveRecorded(s),stale=isLiveCheck(s);
+    let status=liveStatuses[s.provider_status]||DeskI18n.t("Неизвестно");
+    if(s.provider==="Codex"&&recorded&&s.observation!=="recorded")status=DeskI18n.t("Субагент · по записи");
+    if(s.provider!=="Codex"){
+        if(s.process_identity==="absent")status=DeskI18n.t("Процесс не найден");
+        else if(s.process_identity==="mismatch")status=DeskI18n.t("PID другой сессии");
+        else if(s.process_identity!=="matched")status+=DeskI18n.t(" · PID не подтвержден");
+        else if(s.observation==="stale")status=DeskI18n.t("Статус работы устарел");
+    }
+    const kind=liveError?"idle":needs||stale?"attention":recorded?"recorded":working?"working":"idle";
+    const finished=s.agents.filter(a=>a.status==="finished"),terminal=s.agents.filter(agentTerminal),open=s.agents.filter(a=>!agentTerminal(a)),total=s.agents.length;
+    const projectIcon=labelFrame("project-icon",p.name.slice(0,2).toUpperCase());
+    const evidence=s.provider==="Codex"?DeskI18n.t("Codex · запись, PID не подтвержден"):s.process_identity==="matched"?DeskI18n.t("Claude Code · процесс совпадает"):DeskI18n.t("Claude Code · метаданные");
+    const identity=put(el("div","live-identity"),projectIcon,put(el("div"),el("span","live-project-name",p.name),el("strong","live-session-title",s.title==="Codex thread"?DeskI18n.t("Сессия Codex"):s.title),el("span","live-muted",evidence)));
+    const progressCell=put(el("div","live-session-progress"),el("strong","",total?terminal.length+" / "+total:"—"),el("span","live-muted",DeskI18n.t("Закрытые субагенты")),total?progress(terminal.length,total):null);
+    const signal=s.provider==="Claude Code"?s.status_updated_at:s.evidence_at||s.status_updated_at;
+    const updated=put(el("div","live-timestamp"),el("strong","",timeLabel(signal)||"—"),el("span","live-muted",signal?DeskI18n.t("Последний сигнал"):DeskI18n.t("Время статуса неизвестно")));
+    const card=put(el("article","session-panel "+kind),put(el("div","session-head"),identity,statusDot(liveError?status+DeskI18n.t(" · снимок"):status,kind),progressCell,updated));
+    const details=fold(DeskI18n.t("Команда · ")+open.length+DeskI18n.t(" без финального статуса · ")+finished.length+DeskI18n.t(" завершено"),s.session_id+":agents",isLiveRelevant(s)&&total>0);
+    if(total){details.append(teamTree(s),el("p","live-muted",DeskI18n.t("Связь показывается только при наличии метаданных. Отсутствие финального статуса не доказывает выполнение.")));}
+    else details.append(el("p","live-muted",DeskI18n.t("Субагенты не обнаружены в доступных метаданных.")));
+    if(s.agents_limited)details.append(el("p","live-muted",DeskI18n.t("Список ограничен. Некоторые записи могут отсутствовать.")));
+    const technical=fold(DeskI18n.t("Технические детали"),s.session_id+":tech");
+    technical.append(el("p","live-muted","Worktree: "+s.worktree+(s.provider==="Codex"?DeskI18n.t(" · PID не подтвержден"):" · PID: "+s.pid)+" · ID: "+shortId(s.session_id)),el("p","live-muted",DeskI18n.t("Начало: ")+(timeLabel(s.started_at)||"—")+DeskI18n.t(" · статус обновлен: ")+(timeLabel(s.status_updated_at)||"—")),el("p","live-muted",s.provider==="Codex"?(s.evidence_source==="turn_item_time"?DeskI18n.t("Сигнал: метка времени события текущего хода"):DeskI18n.t("Сигнал: сохраненный статус хода")):DeskI18n.t("Проверка: имя процесса и UTC-время запуска; статус из Claude.")));
+    card.append(details,technical);return card;
+}
+const lifecycleLabels={open:[DeskI18n.t("Начал работу · событие"),"green"],waiting:[DeskI18n.t("Ожидает разрешения"),"amber"],stale:[DeskI18n.t("Нет свежего сигнала"),"amber"],returned:[DeskI18n.t("Ответ завершен"),""],interrupted:[DeskI18n.t("Прерван"),"red"],ended:[DeskI18n.t("Сессия закрыта"),""],uncertain:[DeskI18n.t("Статус не подтвержден"),"amber"],idle:[DeskI18n.t("Ожидает задачу"),""]};
+function currentAgentsPanel(report){
+    const panel=el("section","system-panel current-agents-panel");panel.id="current-agents-panel";
+    const obs=report?.observations||[],enabled=report?.enabled||{},rows=[],keys=new Set();
+    const scope=(pid,provider)=>(liveProject==="all"||pid===liveProject)&&(liveProvider==="all"||provider===liveProvider);
+    for(const a of obs){const provider=a.provider==="claude"?"Claude Code":"Codex";if(!scope(a.project_id,provider))continue;keys.add([a.project_id,provider,a.session_id,a.agent_id].join("|"));if(!["open","waiting","stale","uncertain"].includes(a.state))continue;const [label,style]=lifecycleLabels[a.state]||[a.state,""];rows.push({projectId:a.project_id,project:a.project_name,role:a.agent_id?a.role:DeskI18n.t("Главная сессия"),provider,session:a.session_id,agent:a.agent_id,label,style,source:DeskI18n.t("Событие"),time:a.updated_at,active:a.state==="open"||a.state==="waiting"});}
+    for(const p of liveReport?.projects||[])for(const s of p.sessions){if(!scope(p.project_id,s.provider)||!isLiveRelevant(s))continue;
+        if((s.provider!=="Codex"||["recorded","attention"].includes(s.observation))&&!keys.has([p.project_id,s.provider,s.session_id,""].join("|")))rows.push({projectId:p.project_id,project:p.name,role:s.role&&s.role!=="unknown"?s.role:DeskI18n.t("Главная сессия"),provider:s.provider,session:s.session_id,title:s.title,label:isLiveWorking(s)?DeskI18n.t("Процесс совпадает · статус работы"):isLiveAttention(s)?DeskI18n.t("Нужно внимание"):DeskI18n.t("Недавняя запись"),style:isLiveAttention(s)?"amber":isLiveWorking(s)?"green":"purple",source:DeskI18n.t("Метаданные"),time:s.evidence_at||s.status_updated_at||s.updated_at,active:true});
+        for(const a of s.agents||[]){if(agentTerminal(a)||keys.has([p.project_id,s.provider,s.session_id,a.id].join("|"))||a.observation!=="recorded"&&(!a.updated_at||Date.now()-new Date(a.updated_at).getTime()>600000))continue;rows.push({projectId:p.project_id,project:p.name,role:a.role,provider:s.provider,session:s.session_id,agent:a.id,label:a.observation==="recorded"?DeskI18n.t("Работа по записи"):DeskI18n.t("Без подтверждения завершения"),style:a.observation==="recorded"?"purple":"amber",source:DeskI18n.t("Метаданные"),time:a.updated_at,parent:a.parent_id||null,active:a.observation==="recorded"});}
+    }
+    // Only metadata-backed parent edges are drawn. A lifecycle event confirms session membership, not direct parentage.
+    for(const a of rows){if(!a.agent)continue;const session=liveReport?.projects?.find(p=>p.project_id===a.projectId)?.sessions?.find(s=>s.provider===a.provider&&s.session_id===a.session);const match=session?.agents?.find(x=>x.id===a.agent);if(match){
+        a.parent=match.parent_id||a.parent;
+        if(match.role&&match.role!=="unknown")a.role=match.role;
+        a.name=match.name;
+        a.title=match.task_label||match.task||(match.activity?DeskI18n.t("Последнее действие · ")+match.activity:null);
+    }}
+    if(!rows.length&&!enabled.claude&&!enabled.codex&&!report?.limited){
+        panel.hidden=true;
+        return panel;
+    }
+    const count=rows.filter(a=>a.active).length;
+    panel.append(put(el("div","system-head"),put(el("div"),el("h2","",DeskI18n.t("Активность агентов")),el("span","system-note",DeskI18n.t("Сигналов работы: ")+count)),btn(DeskI18n.t("Подключение событий"),"small-btn",()=>go("settings"))));
+    if(!enabled.claude&&!enabled.codex)panel.append(el("p","system-note",DeskI18n.t("События не подключены. По локальным данным видна только часть активности.")));
+    if(enabled.claude||enabled.codex){const tags=el("div","tags");for(const p of ["claude","codex"]){const name=p==="claude"?"Claude Code":"Codex",received=obs.some(a=>a.provider===p);tags.append(pill(name+" · "+(!enabled[p]?DeskI18n.t("сбор выключен"):received?DeskI18n.t("есть события"):DeskI18n.t("ждем первое событие")),!enabled[p]?"":received?"green":"amber"));}panel.append(tags);panel.append(el("p","system-note",DeskI18n.t("Включенный сбор не подтверждает, что провайдер уже выполняет hook. Новый Codex hook нужно проверить и разрешить в клиенте.")));}
+    if(report?.limited)panel.append(el("p","system-note",DeskI18n.t("Список событий ограничен; часть записей может отсутствовать.")));
+    if(!count)panel.append(el("div","agent-now-empty",DeskI18n.t("Сейчас нет сигналов от агентов.")));
+    function renderGroups(items){const list=el("div","agent-now-list"),groups=new Map();
+        for(const a of items){const key=JSON.stringify([a.projectId||a.project,a.provider,a.session]);const group=groups.get(key)||[];group.push(a);groups.set(key,group);}
+        for(const group of groups.values()){const first=group[0],root=group.find(a=>!a.agent),box=el("div","agent-session-group"),seen=new Set();
+            box.append(put(el("div","agent-session-title"),el("strong","",first.project+" · "+first.provider),el("span","mini",DeskI18n.t("Сессия ")+shortId(first.session))));
+            function draw(a,depth){const key=a.agent||"root";if(seen.has(key))return;seen.add(key);const who=agentIdentity(a);
+                const row=put(el("div","agent-now-row"),put(el("div","agent-now-identity"),labelFrame("role-icon",who.name.slice(0,2).toUpperCase()),put(el("div"),el("strong","",[who.name,who.role].filter(Boolean).join(" · ")),el("span","mini",a.title||(a.parent?DeskI18n.t("Родитель: ")+shortId(a.parent):DeskI18n.t("Задача не указана"))))),put(el("div","agent-now-state"),pill(a.label,a.style),el("span","live-muted",a.source+" · "+(timeLabel(a.time)||"—"))));row.style.setProperty("--tree-indent",String(Math.min(depth,3)));box.append(row);if(a.agent)for(const child of group.filter(x=>x.agent&&x.parent===a.agent))draw(child,depth+1);}
+            if(root)draw(root,0);else box.append(el("p","mini",DeskI18n.t("Главная сессия: нет текущего сигнала")));
+            for(const a of group.filter(a=>a.agent&&(!a.parent||!group.some(x=>x.agent===a.parent))))draw(a,1);for(const a of group)draw(a,a.agent?1:0);list.append(box);
+        }return list;
+    }
+    if(count)panel.append(renderGroups(rows.filter(a=>a.active)));const uncertain=rows.filter(a=>!a.active);if(uncertain.length){const details=fold(DeskI18n.t("Неподтвержденные статусы (")+uncertain.length+")","current-agents-uncertain");details.append(renderGroups(uncertain));panel.append(details);}
+    return panel;
+}
+function paintLifecycle(){const panel=$("#current-agents-panel");if(panel&&liveReport)replaceView(panel,currentAgentsPanel(lifecycleReading));}
+async function loadLifecycle(){if(lifecycleLoading||page!=="live"||$("#modal").open)return;lifecycleLoading=true;try{const next=await api("/api/lifecycle"),sig=JSON.stringify({...next,checked_at:null});if(sig!==lifecycleSignature){lifecycleReading=next;lifecycleSignature=sig;paintLifecycle();}}catch(e){if(lifecycleReading){lifecycleReading=null;lifecycleSignature="";paintLifecycle();}}finally{lifecycleLoading=false;}}
+setInterval(loadLifecycle,1000);
+const thermalLabels={nominal:[DeskI18n.t("Норма"),"green"],fair:[DeskI18n.t("Умеренный"),"amber"],serious:[DeskI18n.t("Высокий"),"red"],critical:[DeskI18n.t("Критический"),"red"],unknown:[DeskI18n.t("Недоступно"),""]};
+function memoryGB(n){return Number.isFinite(n)?(n/1073741824).toLocaleString(DeskI18n.locale,{maximumFractionDigits:1}):"—";}
+function pct(n){return Number.isFinite(n)?Math.round(n)+"%":"—";}
+function pctPrecise(n){return Number.isFinite(n)?n.toLocaleString(DeskI18n.locale,{maximumFractionDigits:1})+"%":"—";}
+function systemMetric(label,value,note,percentage=null,style=""){
+    const group=put(el("div","system-metric"),el("span","system-label",label),put(el("div","system-value "+style),el("strong","",value)),Number.isFinite(percentage)?progress(Math.max(0,Math.min(100,percentage)),100):null,el("span","system-note",note));return group;
+}
+function systemPanel(s){
+    const stale=!!liveError||!s||s.stale;const root=el("section","system-panel"+(stale?" system-stale":""));root.id="system-panel";
+    const sample=s?.checked_at?"CPU: "+currentTime(s.checked_at)+(s.cpu_sample_seconds?DeskI18n.t(" · интервал ")+s.cpu_sample_seconds+DeskI18n.t(" с"):"")+(s.memory_checked_at?" · RAM: "+currentTime(s.memory_checked_at):""):DeskI18n.t("Сбор показателей…");
+    root.append(put(el("div","system-head"),put(el("div"),el("h2","",DeskI18n.t("Состояние компьютера")),el("span","system-note",stale?DeskI18n.t("Данные могут быть устаревшими"):sample)),pill(stale?DeskI18n.t("Снимок"):DeskI18n.t("Локально"),stale?"amber":"green")));
+    const t=thermalLabels[s?.thermal_state]||thermalLabels.unknown;
+    const cpu=Number.isFinite(s?.cpu_percent)?s.cpu_percent:null,mem=Number.isFinite(s?.used_percent)?s.used_percent:null;
+    root.append(put(el("div","system-grid"),systemMetric(DeskI18n.t("Процессор"),pctPrecise(cpu),s?.cpu_detail?"User "+pctPrecise(s.cpu_detail.user_percent)+" · System "+pctPrecise(s.cpu_detail.system_percent)+" · Idle "+pctPrecise(s.cpu_detail.idle_percent):DeskI18n.t("Загрузка всех ядер"),cpu),systemMetric(DeskI18n.t("Оперативная память"),memoryGB(s?.used_bytes)+" / "+memoryGB(s?.total_bytes)+DeskI18n.t(" ГБ"),s?.memory_method==="macos_resident_estimate"?DeskI18n.t("Оценка RAM без файлового кэша")+(Number.isFinite(s.swap_used_bytes)?" · Swap "+memoryGB(s.swap_used_bytes)+DeskI18n.t(" ГБ"):"")+(Number.isFinite(s.compressed_bytes)?DeskI18n.t(" · сжато ")+memoryGB(s.compressed_bytes)+DeskI18n.t(" ГБ"):""):s?.memory_method==="linux_available"?DeskI18n.t("По MemAvailable"):DeskI18n.t("Метрика недоступна"),mem),systemMetric(DeskI18n.t("Нагрев"),t[0],Number.isFinite(s?.cpu_temperature_c)?s.cpu_temperature_c+" °C":DeskI18n.t("Системное состояние · °C CPU недоступны"),null,t[1])));return root;
+}
+function paintSystem(){const panel=$("#system-panel"),s=systemReading||liveReport?.system;if(panel&&s?.enabled===true)panel.replaceWith(systemPanel(s));else if(panel)panel.remove();}
+function inkShape(parent,tag,attributes){
+    const node=document.createElementNS("http://www.w3.org/2000/svg",tag);
+    for(const [key,value] of Object.entries(attributes))node.setAttribute(key,value);
+    parent?.append(node);
+    return node;
+}
+function orbitArt(){
+    const svg=inkShape(null,"svg",{class:"orbit-art",viewBox:"0 0 480 320","aria-hidden":"true"});
+    inkShape(svg,"circle",{cx:290,cy:129,r:86,fill:"#c86440"});
+    for(let i=0;i<34;i++){
+        const y=125+i*4;
+        inkShape(svg,"path",{d:"M0 "+(y+64)+" C120 "+(y+70-i*2)+" 155 "+(y-90+i*4)+" 265 "+(y-3)+" S430 "+(y+49-i*3)+" 490 "+(y-18)+" V340 H0 Z",fill:"#efece2",stroke:"#49483f","stroke-width":1.1});
+    }
+    return svg;
+}
+// Stable geometric portraits generated from each agent identifier.
+function agentSeal(id){
+    const seed=Array.from(id).reduce((n,c)=>(n*31+c.charCodeAt(0))>>>0,7);
+    const svg=inkShape(null,"svg",{class:"crew-avatar",viewBox:"-26 -26 52 52","aria-hidden":"true"});
+    const count=7+seed%10;
+    const forms=["M0 0Q-16 -23 0 -23Q16 -23 0 0","M-2 -4L-6 -23L3 -17Z","M0 -3C-18 -14 6 -33 0 -3","M-2 -6L-1 -24L3 -24L2 -6Z"];
+    const form=(seed>>5)&3;
+    const color=["#b34e2c","#27655b","#353632","#8c5c37","#5c587c"][(seed>>>8)%5];
+    for(let i=0;i<count;i++)inkShape(svg,"path",{d:forms[form],transform:"rotate("+(360*i/count)+")",stroke:color,fill:form%2?color:"none","stroke-width":1.45,"stroke-linejoin":"round"});
+    inkShape(svg,"circle",{r:2+seed%3,fill:"var(--surface)",stroke:color,"stroke-width":1.25});
+    return svg;
+}
+function monitorSetup(){
+    const open=()=>{
+        go("settings");
+        const panel=$("#monitor-settings");
+        panel.scrollIntoView({block:"center"});
+        panel.querySelector("input").focus({preventScroll:true});
+    };
+    return put(el("section","monitor-setup"),
+        put(el("div","monitor-copy"),el("span","monitor-caption","CLAUDE CODE   /   CODEX"),
+            el("h2","",DeskI18n.t("Подключи мониторинг")),
+            el("p","",DeskI18n.t("Следи за активными сессиями и запросами агентов в одном окне. Данные собираются на этом Mac.")),
+            btn(DeskI18n.t("Выбрать источники"),"primary",open)),orbitArt());
+}
+function live(){
+    const root=el("div","live-dashboard"),r=liveReport;
+    const head=put(el("div","dashboard-heading"),put(el("div"),el("h1","page-title",DeskI18n.t("Работа сейчас")),el("p","sub",DeskI18n.t("Сводка по всем проектам и провайдерам"))),put(el("div","dashboard-heading-actions"),put(el("div","live-connection"+(liveError?" stale":r&&!r.claude_enabled&&!r.codex_enabled?" disabled":"")),el("span","pulse-dot"),el("span","",liveError?DeskI18n.t("Снимок устарел"):r&&!r.claude_enabled&&!r.codex_enabled?DeskI18n.t("Внешнее наблюдение выключено"):DeskI18n.t("Автообновление")),el("span","live-muted",r?DeskI18n.t("Обновлено в ")+currentTime(r.checked_at):DeskI18n.t("Подключение…"))),r&&!liveError&&!r.claude_enabled&&!r.codex_enabled?btn(DeskI18n.t("Настроить"),"secondary",()=>go("settings")):btn(DeskI18n.t("↻ Обновить"),"secondary",loadLive)));
+    head.querySelector(".live-connection .live-muted").id="live-checked";root.append(head);
+    if(liveError)root.append(el("div","warn-box",DeskI18n.t("Не удалось обновить статусы: ")+liveError));
+    if(!r)return put(root,managedLivePanel(),el("div","empty",DeskI18n.t("Загружаем данные о внешних сессиях…")));
+    if(!r.claude_enabled&&!r.codex_enabled&&!liveError){
+        head.querySelector(".dashboard-heading-actions button")?.remove();
+        head.querySelector(".sub").remove();
+        liveProject=liveProvider="all";
+        root.append(managedLivePanel(),monitorSetup(),currentAgentsPanel(lifecycleReading));
+        if((systemReading||r.system)?.enabled===true)root.append(systemPanel(systemReading||r.system));
+        const links=el("div","desk-links");
+        const shortcuts=[
+            ["projects",DeskI18n.t("Проекты"),DeskI18n.t("Добавить проект"),data.projects,()=>addWorkspaceFolder(true)],
+            ["session",DeskI18n.t("Процессы"),DeskI18n.t("Начать процесс"),data.runs,()=>createPlan()],
+            ["agents",DeskI18n.t("Агенты"),DeskI18n.t("Каталог агентов"),data.agents,()=>go("agents")]
+        ];
+        for(const [icon,label,empty,items,start] of shortcuts){
+            const target=icon==="session"?"overview":icon;
+            const link=btn("","desk-link",items.length?()=>go(target):start);
+            links.append(put(link,symbol(icon),el("span","",items.length?label:empty),
+                items.length?el("strong","",String(items.length)):null));
+        }
+        root.append(links);
+        return root;
+    }
+    const projectChoices=new Map(data.projects.map(p=>[p.id,p.name]));for(const p of r.projects)projectChoices.set(p.project_id,p.name);for(const j of managedReading?.jobs||[])if(j.project_id&&!projectChoices.has(j.project_id))projectChoices.set(j.project_id,j.project_name);
+    if(liveProject!=="all"&&!projectChoices.has(liveProject))liveProject="all";
+    const scoped=r.projects.flatMap(p=>p.sessions.map(s=>({p,s}))).filter(({p,s})=>
+        (liveProject==="all"||p.project_id===liveProject)&&(liveProvider==="all"||s.provider===liveProvider));
+    const sessions=scoped.map(({s})=>s);
+    const needsReview=s=>isLiveAttention(s)||isLiveCheck(s);
+    const attention=sessions.filter(isLiveAttention).length,check=sessions.filter(isLiveCheck).length;
+    const unresolved=sessions.filter(isLiveRelevant).flatMap(s=>s.agents).filter(a=>!agentTerminal(a)).length;
+    const review=statLive(DeskI18n.t("Проверить →"),attention+check,DeskI18n.t("Внимание: ")+attention+DeskI18n.t(" · неясно: ")+check,"attention","attention");
+    const jump=btn("","review-link",()=>{
+        liveScope="check";render();
+        const target=$(".segment.selected");
+        target.focus({preventScroll:true});
+        target.scrollIntoView({block:"center"});
+    });
+    jump.setAttribute("aria-label",DeskI18n.t("Проверить сессии с текущими фильтрами: ")+(attention+check));
+    review.append(jump);
+    const stats=put(el("div","live-kpi-strip"),review);
+    let missingSource=false;
+    function sourceMetric(name,enabled,available,match,note,kind,icon){
+        if(liveProvider!=="all"&&liveProvider!==name)return;
+        const count=sessions.filter(s=>s.provider===name&&match(s)).length;
+        if(enabled&&!available)missingSource=true;
+        const metric=statLive(name,enabled&&available?count:"—",
+            !enabled?DeskI18n.t("Выключен"):!available?DeskI18n.t("Данные недоступны"):liveError?DeskI18n.t("Снимок"):note,
+            enabled&&available&&!liveError?kind:"",icon);
+        if(!enabled||!available){
+            const configure=btn("","review-link",()=>{
+                go("settings");
+                const panel=$("#monitor-settings");
+                panel.scrollIntoView({block:"center"});
+                panel.querySelector('input[aria-label='+JSON.stringify(DeskI18n.t('Наблюдение за ')+name)+']')?.focus({preventScroll:true});
+            });
+            configure.setAttribute("aria-label",DeskI18n.t("Настроить наблюдение за ")+name);
+            metric.querySelector(".live-kpi-label").append(" ↗");
+            metric.append(configure);
+        }
+        stats.append(metric);
+    }
+    sourceMetric("Claude Code",r.claude_enabled,r.claude_available,isLiveWorking,DeskI18n.t("Активные процессы"),"working","session");
+    sourceMetric("Codex",r.codex_enabled,r.codex_supported,isLiveRecorded,DeskI18n.t("Недавние записи"),"","projects");
+    stats.append(statLive(DeskI18n.t("Субагенты"),unresolved,DeskI18n.t("Без финального статуса"),"","agents"));
+    if(liveProvider!=="all")stats.classList.add("one-provider");
+    const subtitle=head.querySelector(".sub");
+    if(subtitle&&(liveProvider!=="all"||liveProject!=="all"))subtitle.textContent=DeskI18n.t("Сводка с учётом выбранных фильтров");
+    const filters=el("div","live-toolbar"),segments=el("div","segmented");
+    for(const [key,title,count] of [["current",DeskI18n.t("Текущие"),scoped.filter(({s})=>isLiveRelevant(s)).length],["check",DeskI18n.t("Проверить"),scoped.filter(({s})=>needsReview(s)).length],["all",DeskI18n.t("Все"),scoped.length]]){
+        const button=btn(title+" · "+count,"segment"+(liveScope===key?" selected":""),()=>{liveScope=key;render();});button.dataset.scope=key;button.setAttribute("aria-pressed",String(liveScope===key));segments.append(button);
+    }
+    filters.append(el("strong","",DeskI18n.t("Фильтры")));
+    const selector=choice("live_project",[["all",DeskI18n.t("Все проекты")],...projectChoices],liveProject);
+    selector.setAttribute("aria-label",DeskI18n.t("Фильтр по проекту"));selector.onchange=()=>{liveProject=selector.value;render();};filters.append(selector);
+    const provider=choice("live_provider",[["all",DeskI18n.t("Все провайдеры")],["Claude Code","Claude Code"],["Codex","Codex"],["Local",DeskI18n.t("Локально")]],liveProvider);provider.setAttribute("aria-label",DeskI18n.t("Фильтр по провайдеру"));provider.onchange=()=>{liveProvider=provider.value;render();};filters.append(provider);
+    if(liveProject!=="all"||liveProvider!=="all")filters.append(btn(DeskI18n.t("Сбросить"),"small-btn",()=>{liveProject="all";liveProvider="all";render();}));
+    root.append(filters,managedLivePanel());
+    const tree=fold(DeskI18n.t("Активность внешних агентов"),"agent-signals",true);
+    tree.classList.add("agent-signals");
+    root.append(put(tree,currentAgentsPanel(lifecycleReading)));
+    root.append(put(el("div","live-list-header"),el("h2","",DeskI18n.t("Внешние сессии")),segments));
+    if(missingSource)root.append(el("div","warn-box",DeskI18n.t("Не все источники доступны. Отсутствие сессии не доказывает отсутствие работы.")));
+    if(r.limited)root.append(el("div","warn-box",DeskI18n.t("Достигнут предел проверки; список может быть неполным.")));
+    const visible=scoped.filter(({s})=>liveScope==="all"||(liveScope==="check"?needsReview(s):isLiveRelevant(s)));
+    visible.sort((a,b)=>Number(isLiveAttention(b.s))-Number(isLiveAttention(a.s))||Number(isLiveWorking(b.s))-Number(isLiveWorking(a.s))||Number(isLiveRecorded(b.s))-Number(isLiveRecorded(a.s))||String(b.s.updated_at).localeCompare(String(a.s.updated_at)));
+    const list=el("div","live-list");
+    if(!visible.length&&!scoped.length&&(liveProject!=="all"||liveProvider!=="all")&&(r.claude_enabled||r.codex_enabled))list.append(put(el("div","live-empty"),el("div","empty-icon","⌕"),el("h2","",DeskI18n.t("Нет сессий по выбранным фильтрам")),el("p","sub",DeskI18n.t("Проверь проект, провайдера или включи все сохраненные сессии.")),btn(DeskI18n.t("Сбросить фильтры"),"secondary",()=>{liveProject="all";liveProvider="all";render();})));
+    else if(!visible.length)list.append(put(el("div","live-empty"),el("div","empty-icon","✓"),el("h2","",!r.claude_enabled&&!r.codex_enabled?DeskI18n.t("Наблюдение выключено"):liveScope==="all"?DeskI18n.t("Нет обнаруженных сессий"):liveScope==="check"?DeskI18n.t("Нет сессий для проверки"):DeskI18n.t("Нет подтвержденной текущей работы")),el("p","sub",!r.claude_enabled&&!r.codex_enabled?DeskI18n.t("Выбери провайдера в настройках, чтобы наблюдать за его сессиями."):liveScope==="all"?DeskI18n.t("Для выбранного проекта нет записей включенного провайдера."):liveScope==="check"?DeskI18n.t("В доступных метаданных нет устаревших статусов."):DeskI18n.t("Активные процессы и свежие записи появятся здесь. История не доказывает текущее выполнение.")),!r.claude_enabled&&!r.codex_enabled?btn(DeskI18n.t("Настроить провайдеры"),"secondary",()=>go("settings")):scoped.length&&liveScope!=="all"?btn(DeskI18n.t("Посмотреть все сессии"),"secondary",()=>{liveScope="all";render();}):null));
+    else for(const {p,s} of visible)list.append(liveSession(p,s));
+    root.append(list);
+    if(revealTeam){
+        revealTeam=false;
+        const team=list.querySelector(".crew-grid");
+        if(team){
+            team.closest("details").open=true;
+            requestAnimationFrame(()=>team.scrollIntoView({block:"start"}));
+        }
+    }
+    if((systemReading||r.system)?.enabled===true)root.append(systemPanel(systemReading||r.system));
+    const footer=put(el("div","live-source"),put(el("div"),statusDot(r.claude_available?DeskI18n.t("Claude Code · метаданные"):r.claude_enabled?DeskI18n.t("Claude Code · данные недоступны"):DeskI18n.t("Claude Code · выключен"),r.claude_available?"working":"idle"),el("span","live-muted",DeskI18n.t("PID и время запуска сверяются локально. Статус работы сообщает Claude."))),put(el("div"),statusDot(r.codex_supported?DeskI18n.t("Codex · метаданные"):r.codex_enabled?DeskI18n.t("Codex · данные недоступны"):DeskI18n.t("Codex · выключен"),r.codex_supported?"working":"idle"),el("span","live-muted",DeskI18n.t("Время хода и событий; реальное выполнение не подтверждено."))));
+    root.append(put(fold(DeskI18n.t("Диагностика подключения и статусов"),"status-help"),stats,footer));return root;
+}
+// Restore only controls with stable identities. Row positions can change during polling.
+function replaceView(previous,next){
+    const active=document.activeElement;
+    let replacement;
+    if(active&&previous.contains(active)){
+        if(active.matches("summary")&&active.parentElement.dataset.key){
+            replacement=Array.from(next.querySelectorAll("details[data-key] > summary"))
+                .find(item=>item.parentElement.dataset.key===active.parentElement.dataset.key);
+        }else if(active.matches("select[name],input[name]")){
+            replacement=next.querySelector(active.localName+'[name="'+CSS.escape(active.name)+'"]');
+        }else if(active.dataset.agent){
+            replacement=next.querySelector('[data-agent="'+CSS.escape(active.dataset.agent)+'"]');
+        }else if(active.dataset.scope){
+            replacement=next.querySelector('[data-scope="'+CSS.escape(active.dataset.scope)+'"]');
+        }else if(active.matches(".dashboard-heading-actions button")){
+            replacement=next.querySelector(".dashboard-heading-actions button");
+        }
+    }
+    previous.replaceWith(next);
+    if(!replacement)return;
+    replacement.focus({preventScroll:true});
+    if(active.selectionStart!=null)replacement.setSelectionRange(active.selectionStart,active.selectionEnd);
+}
+function render(){if(!data)return;const content=$("#content");const views={overview,agents,projects,workflows,activity,live,settings};replaceView(content.firstElementChild,views[page]());}
+let revealTeam=false;
+function requestedPage(){
+    revealTeam=["#team","#graph","#timeline"].includes(location.hash);
+    if(revealTeam){liveScope="all";liveProvider=liveProject="all";return "live";}
+    const [target,query]=location.hash.slice(1).split("?");
+    if(target==="overview"&&query){const run=new URLSearchParams(query).get("run");if(data.runs.some(r=>r.id===run))activeRun=run;}
+    return Object.hasOwn(labels,target)?target:(data.workspace?.initialized?"live":"settings");
+}
+window.addEventListener("popstate",()=>{
+    if(!data)return;
+    document.querySelector(".agent-drawer")?.close();
+    closeModal();
+    go(requestedPage(),{fromHistory:true});
+});
+refresh().then(()=>go(requestedPage(),{fromHistory:true})).catch(e=>{$("#content").replaceChildren(el("div","placeholder",DeskI18n.t("Не удалось загрузить: ")+e.message));});
+
+setInterval(()=>{if(data&&!$("#modal").open&&page==="overview"&&(data.runs.some(r=>r.provider_auto?.state==="active")||[...(data.execution_jobs||[]),...(data.local_jobs||[]),...(data.provider_jobs||[]),...(data.worktree_bindings||[])].some(j=>["queued","running","cancelling","preparing"].includes(j.status))))refresh({passive:true}).catch(()=>{});},1500);
+
+setInterval(()=>{if(page==="live"&&!$("#modal").open)loadLive();},5000);
+setInterval(loadManagedLive,2000);
+setInterval(loadHistory,15000);
+
+setInterval(()=>{if(data&&["projects","overview"].includes(page)&&!$("#modal").open)refresh({passive:true}).catch(()=>{});},10000);
+
+async function loadSystem(){if(systemLoading||page!=="live"||$("#modal").open||data?.workspace?.system_monitor!==true)return;systemLoading=true;try{const next=await api("/api/system");if(!systemReading||next.enabled!==systemReading.enabled||String(next.checked_at)>=String(systemReading.checked_at)){systemReading=next;paintSystem();}}catch(e){if(systemReading){systemReading={...systemReading,stale:true};paintSystem();}}finally{systemLoading=false;}}
+setInterval(loadSystem,2000);
+
+window.addEventListener("focus",loadSystem);document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")loadSystem();});
+
+// Search the current workspace snapshot without sending queries to the server.
+function openDeskSearch(){
+    if(!data||document.querySelector("dialog[open]"))return;
+    const dialog=el("dialog","desk-search-dialog");
+    dialog.setAttribute("aria-label",DeskI18n.t("Быстрый поиск"));
+    const query=input("desk-query","",DeskI18n.t("Раздел, проект, процесс или агент"));
+    query.setAttribute("aria-label",DeskI18n.t("Поиск по рабочему пространству"));
+    query.autocomplete="off";
+    const list=el("div","desk-results");
+    const entries=[];
+    function add(label,group,open){entries.push({label,group,open});}
+    for(const [id,title] of Object.entries(labels))add(title,DeskI18n.t("Раздел"),()=>go(id));
+    for(const p of data.projects)add(p.name,DeskI18n.t("Проект"),()=>{
+        go("projects");
+        const card=Array.from(document.querySelectorAll(".project-card")).find(c=>c.dataset.project===String(p.id));
+        card?.focus({preventScroll:true});
+        card?.scrollIntoView({block:"center"});
+    });
+    for(const run of data.runs)add(run.title,DeskI18n.t("Процесс"),()=>{activeRun=run.id;go("overview");});
+    for(const name of new Set(data.agents.map(a=>a.name)))add(name,DeskI18n.t("Агент"),()=>{
+        searchText=name;providerFilter=scopeFilter="all";effectiveProject="";go("agents");
+        $(".role-catalog input")?.focus();
+    });
+    function update(){
+        const term=query.value.trim().toLowerCase();
+        list.replaceChildren();
+        for(const entry of entries){
+            if(!entry.label.toLowerCase().includes(term))continue;
+            const result=btn("","desk-result",()=>{dialog.close();entry.open();});
+            list.append(put(result,el("span","",entry.label),el("small","",entry.group)));
+        }
+        if(!list.childElementCount)list.append(el("p","empty",DeskI18n.t("Ничего не найдено")));
+        list.scrollTop=0;
+    }
+    query.oninput=update;
+    dialog.onkeydown=e=>{
+        if(e.key==="Enter"&&e.target===query){e.preventDefault();list.querySelector("button")?.click();}
+        if(!["ArrowUp","ArrowDown"].includes(e.key))return;
+        e.preventDefault();
+        const controls=[query,...list.querySelectorAll("button")];
+        const index=controls.indexOf(e.target)+(e.key==="ArrowDown"?1:-1);
+        controls[(index+controls.length)%controls.length].focus();
+    };
+    dialog.onclose=()=>dialog.remove();
+    dialog.onclick=e=>{if(e.target===dialog)dialog.close();};
+    dialog.append(put(el("div","search-heading"),query,btn("Esc","small-btn",()=>dialog.close())),list);
+    document.body.append(dialog);
+    update();
+    dialog.showModal();
+}
+$("#desk-search")?.addEventListener("click",openDeskSearch);
+document.addEventListener("keydown",event=>{
+    if((event.metaKey||event.ctrlKey)&&event.code==="KeyK"&&!event.altKey){
+        event.preventDefault();
+        openDeskSearch();
+    }
+});
+
+// Edges only represent links supplied by the monitor for this session.
+function teamGraph(s){
+    const graph=el("section","team-map");
+    graph.setAttribute("aria-label",DeskI18n.t("Связи агентов · ")+s.provider);
+    const agents=new Map(s.agents.map(a=>[a.id,a])), children=new Map();
+    const roots=[], loose=[], drawn=new Set();
+    for(const a of agents.values()){
+        if(a.relationship==="unlinked")loose.push(a);
+        else if(!a.parent_id)roots.push(a);
+        else if(agents.has(a.parent_id)){
+            if(!children.has(a.parent_id))children.set(a.parent_id,[]);
+            children.get(a.parent_id).push(a);
+        }else loose.push(a);
+    }
+    function branch(a,parent){
+        if(drawn.has(a.id))return null;
+        drawn.add(a.id);
+        const {name,role}=agentIdentity(a);
+        const kind=a.status==="finished"?"done":a.status==="recorded"?"recorded":["failed","stale"].includes(a.status)?"attention":"unknown";
+        const state=liveError?DeskI18n.t("Снимок"):agentState(a);
+        const node=btn("","map-node "+(liveError?"idle":kind),()=>showAgent(a,s));
+        node.dataset.agent="map:"+a.id;
+        const task=a.task_label||a.task||(a.activity?DeskI18n.t("Последнее действие · ")+a.activity:"");
+        const identity=put(el("span","map-identity"),el("strong","",name),el("span","",role||"ID "+shortId(a.id)));
+        put(node,agentSeal(a.id),identity,statusDot(state,liveError?"idle":kind),task?el("span","map-task",task):null);
+        const relation=parent?DeskI18n.t("Родитель · ")+parent:DeskI18n.t("Родитель неизвестен");
+        node.setAttribute("aria-label",[name,role,state,task,relation,DeskI18n.t("Открыть подробности")].filter(Boolean).join(". "));
+        if(task)node.title=task;
+        const li=put(el("li","map-branch"),node);
+        const descendants=children.get(a.id);
+        if(descendants){
+            const list=el("ul","map-children");
+            for(const child of descendants)put(list,branch(child,name));
+            if(list.childElementCount)li.append(list);
+        }
+        return li;
+    }
+    const root=put(el("div","map-root"),symbol("agents"),el("strong","",s.provider),el("span","",DeskI18n.t("Главная сессия")));
+    graph.append(root);
+    if(roots.length){
+        const list=el("ul","map-trunk");
+        for(const a of roots)put(list,branch(a,s.provider));
+        graph.append(list);
+    }
+    const detached=el("ul","map-loose");
+    for(const a of loose)put(detached,branch(a,null));
+    // Keep malformed cycles visible, without drawing a false edge to the root.
+    for(const a of agents.values())if(!drawn.has(a.id))put(detached,branch(a,null));
+    if(detached.childElementCount)graph.append(el("p","map-caption",DeskI18n.t("Связь с родителем не подтверждена")),detached);
+    return graph;
+}
+
+
+// Compare observed intervals on one local time axis. Never extrapolate to now.
+function teamTimeline(s){
+    const panel=fold(DeskI18n.t("Шкала времени"),s.session_id+":time");
+    panel.classList.add("crew-timeline");
+    const parse=value=>value?Date.parse(value):NaN;
+    const rows=s.agents.map(agent=>{
+        const start=parse(agent.started_at),end=parse(agent.completed_at),signal=parse(agent.updated_at);
+        const first=Number.isFinite(start)?start:Number.isFinite(end)?end:signal;
+        const last=Number.isFinite(end)?end:signal;
+        return {agent,first,last:Number.isFinite(last)&&last>=first?last:first,
+            hasStart:Number.isFinite(start),hasEnd:Number.isFinite(end)&&end>=first,
+            hasSignal:Number.isFinite(signal)&&signal>=first};
+    }).sort((a,b)=>(a.first||Infinity)-(b.first||Infinity));
+    const dated=rows.filter(r=>Number.isFinite(r.first));
+    if(!dated.length)return put(panel,el("p","live-muted",DeskI18n.t("Время работы агентов недоступно.")));
+    const min=dated[0].first,max=Math.max(...dated.map(r=>r.last));
+    const multiDay=new Date(min).toDateString()!==new Date(max).toDateString();
+    const clock=new Intl.DateTimeFormat(DeskI18n.locale,{...(multiDay?{day:"numeric",month:"short"}:{}),hour:"2-digit",minute:"2-digit",second:"2-digit"});
+    const position=time=>2+96*(time-min)/Math.max(1,max-min)+"%";
+    const axis=put(el("div","crew-axis"),el("span","",clock.format(min)),el("span","",max>min?clock.format(max):""));
+    panel.append(axis);
+    for(const {agent,first,last,hasStart,hasEnd,hasSignal} of rows){
+        const {name,role}=agentIdentity(agent);
+        const button=btn("","crew-interval",()=>showAgent(agent,s));
+        button.dataset.agent="time:"+agent.id;
+        const track=inkShape(null,"svg",{width:"100%",height:16,"aria-hidden":"true"});
+        inkShape(track,"line",{x1:"2%",x2:"98%",y1:8,y2:8,stroke:"var(--line)","stroke-width":1});
+        let range=DeskI18n.t("Нет времени");
+        if(Number.isFinite(first)){
+            const x1=position(first),x2=position(last);
+            const stop=hasEnd?DeskI18n.t("Финиш"):hasSignal?DeskI18n.t("Сигнал"):DeskI18n.t("Старт");
+            range=(hasStart&&last>first?clock.format(first)+" – ":"")+
+                (hasEnd&&hasStart&&last>first?"":stop+" ")+clock.format(last);
+            if(last>first)inkShape(track,"line",{x1,x2,y1:8,y2:8,stroke:"currentColor","stroke-linecap":"round","stroke-width":6});
+            inkShape(track,"circle",{cx:x2,cy:8,r:3.5,stroke:"currentColor","stroke-width":2,fill:hasEnd?"currentColor":"var(--surface)"});
+            if(!hasEnd)button.classList.add("no-end");
+        }
+        button.title=[name,role,range].filter(Boolean).join(" · ");
+        button.setAttribute("aria-label",button.title+DeskI18n.t(". Открыть детали"));
+        panel.append(put(button,el("span","interval-person",name),track,el("span","interval-time",range)));
+    }
+    panel.append(el("p","live-muted",DeskI18n.t("Последний запуск каждого агента по местному времени. Пустая точка означает, что время завершения неизвестно.")));
+    return panel;
+}
+
+
+// Workspace preferences are independent of project data.
+(()=>{
+    const root=document.documentElement;
+    const theme=document.getElementById("desk-theme");
+    const toggle=document.getElementById("toggle-nav");
+    const dark=matchMedia("(prefers-color-scheme: dark)");
+    const desktop=matchMedia("(min-width: 651px)");
+    const get=key=>{try{return localStorage.getItem("desk."+key);}catch{return null;}};
+    const save=(key,value)=>{try{localStorage.setItem("desk."+key,value);}catch{}};
+    const stored=get("theme");
+    theme.value=["dark","light"].includes(stored)?stored:"system";
+    function applyTheme(){
+        root.dataset.theme=theme.value==="system"?(dark.matches?"dark":"light"):theme.value;
+        theme.parentElement.title=DeskI18n.t("Тема · ")+theme.selectedOptions[0].textContent;
+    }
+    theme.onchange=()=>{save("theme",theme.value);applyTheme();};
+    dark.addEventListener("change",applyTheme);
+    applyTheme();
+
+    let compact=get("compact")==="true";
+    const links=document.querySelectorAll("#nav .nav");
+    for(const link of links){
+        const text=Array.from(link.childNodes).find(node=>node.nodeType===Node.TEXT_NODE&&node.textContent.trim());
+        if(text)link.title=text.textContent.trim();
+    }
+    function applyNavigation(){
+        const collapsed=desktop.matches&&compact;
+        root.classList.toggle("compact-nav",collapsed);
+        toggle.title=collapsed?DeskI18n.t("Развернуть меню"):DeskI18n.t("Свернуть меню");
+        toggle.setAttribute("aria-label",toggle.title);
+        toggle.setAttribute("aria-expanded",String(!collapsed));
+    }
+    toggle.onclick=()=>{compact=!compact;save("compact",String(compact));applyNavigation();};
+    desktop.addEventListener("change",applyNavigation);
+    applyNavigation();
+})();
