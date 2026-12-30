@@ -18,6 +18,10 @@
 - Accept a result when project files were saved again or copied without content changes; this used to be reported as a conflict.
 - Open the browser when the source checkout is started with `Start Agentenda.command`, and explain a busy port instead of printing only a system error.
 - Continue a Claude Code session in Codex, or a Codex session in Claude Code, from the home screen or History. The project folder is found from the edited files, the conversation can be read first, and the original session is not changed.
+- Find Claude Code and Codex sessions on a new Sessions page by title or project, read them, continue them in the other app, or open one that already exists in both.
+- Approve a code task on its own screen. When the start is blocked, for example because Claude Code is not signed in, it still shows the files, tests and limits, and can be checked again.
+- Review a result on its own screen, with the test log and a diff for each file. If the project moved to another commit or the copy changed after review, the result cannot be accepted and the screen says why.
+- List projects in one compact, searchable and sortable page.
 - Write the watchdog report in one step, so it can no longer be read while still empty.
 - Show subagents of Claude Code sessions whose project folder has an underscore in its name.
 - Show every code task on the home screen as four steps (edit, tests, review, decision) with a plain explanation, requests used and, if it stopped, the step and the reason. Decisions come first; other Claude Code and Codex sessions have their own block, except those waiting for the owner. An empty screen offers the task form at once. The zero counters and their status filters are gone.

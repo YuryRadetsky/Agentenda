@@ -31,15 +31,23 @@ Created by Yury Radetsky · Apache 2.0 · Developer alpha 0.1.0-alpha.31
 ## How it works
 
 1. **Describe.** Choose a project and write what should change.
-2. **Approve once.** You see the steps, tests, exact files, request text and limits. Nothing runs before you agree.
+2. **Approve once.** One screen shows the steps, the request and time limits, the files, the exact request text and the test command. If something is missing, it explains why the start is blocked and lets you check again. Nothing runs before you agree.
 3. **Let it work.** The AI edits a separate copy, then your project's tests run offline. If they fail, it gets one repair attempt. When they pass, a separate request reviews the change.
-4. **Accept or reject.** Tests, reviewer notes and the diff are in one window. Accepting puts the change into your project; you make the commit.
+4. **Accept or reject.** Test results with their log, reviewer notes and the diff of each file are on one screen. Accepting puts the change into your project; you make the commit.
 
 | Approve | Review and accept |
 | --- | --- |
-| ![Approval window with four steps and the request limit](docs/images/approve-en.png) | ![Result window with passed tests, reviewer notes and the diff](docs/images/review-en.png) |
+| ![Start screen with four steps, the limits and what the worker receives](docs/images/approve-en.png) | ![Review screen with passed tests, reviewer notes and the diff](docs/images/review-en.png) |
 
 If something goes wrong, the task stops and explains why. An interrupted request is never repeated automatically, because it may already have been paid for.
+
+## Continue a session in the other app
+
+Hit a limit in Claude Code? Open a copy of the session in Codex with its conversation and project folder, or the other way round. The original session stays as it is, and you can close Agentenda afterwards.
+
+![Sessions page with search and a button to continue in the other app](docs/images/sessions-en.png)
+
+The **Sessions** page finds Claude Code and Codex sessions by title or project, shows the conversation and opens a session that already exists in both apps. Turn on session monitoring in Settings to see them. Nothing is sent to the other service until you write the first message there.
 
 ## Quick start
 
@@ -61,7 +69,7 @@ The printed link contains a private key that changes with every start. If the pa
 
 The project must be a Git repository with at least one commit and tests that Agentenda can run: Python `unittest` in `tests`, a Swift package, or `npm test`. Commit your own changes first.
 
-You also need the [Codex CLI](https://github.com/openai/codex). Its sandbox runs the tests, so it must be installed even when Claude Code writes the change. With cloud Codex, sign in first; a code task makes up to three requests, which use your account's allowance. With Claude Code, sign in to Claude Code first: Agentenda checks this before it shows the plan and shows the sign-in command if you are not signed in. Those requests use your Claude account's allowance, up to three per task.
+You also need the [Codex CLI](https://github.com/openai/codex). Its sandbox runs the tests, so it must be installed even when Claude Code writes the change. With cloud Codex, sign in first; a code task makes up to three requests, which use your account's allowance. With Claude Code, sign in to Claude Code first: if you are not signed in, the start screen shows the command and stays blocked until you check again. Those requests use your Claude account's allowance, up to three per task.
 
 Add the project, press **New task**, choose who does the work under **Who does the work** and start with one small change.
 
@@ -91,7 +99,6 @@ An offline macOS installer can be built from this repository: see its [Quick Sta
 - **Step-by-step plans** for design, research, releases and other work without code. The planner is local and does not call a model. You carry out each step yourself or approve a request.
 - **Agent roles** imported from your Claude and Codex definitions. An imported role is a description, not a running agent.
 - **Session monitoring** for Claude Code and Codex, based on local metadata. It can be out of date and does not prove that a session is active.
-- **Continue in the other app.** When the limit runs out in Claude Code, open a copy of the session in Codex with its conversation and project folder, or the other way round. You can close Agentenda afterwards. The original session stays as it is.
 - **[Checked text requests](docs/ADAPTIVE.ru.md)** (guide in Russian): a request with a fixed JSON structure, a local check and your final decision.
 - **[Backup and recovery](BACKUP_RECOVERY.md)** of the local database.
 
@@ -100,16 +107,17 @@ The interface is available in English and Russian.
 ## Current limits
 
 - One code task runs at a time, and there are no completion notifications yet.
+- A result can be accepted only while the project is on the commit the task started from and has no uncommitted changes.
 - If the AI changes existing tests, the run stops. New tests must go into new files.
 - Claude Code as the worker for a code task is not yet verified with the real service; so far it is covered only by tests with a stand-in.
-- Moving sessions relies on internal log formats of Claude Code and Codex, so an update of either app can break it. Very long conversations move to Claude Code without their beginning.
+- Continuing a session relies on internal log formats of Claude Code and Codex, so an update of either app can break it. Very long conversations open in Claude Code without their beginning.
 - Passing tests and a model's review do not prove that a change is correct. The decision is yours.
-- Agentenda limits the number of requests and the time, not the money spent.
+- Agentenda limits the number of requests and the time. Claude Code also gets an estimated dollar limit per request; Codex has none.
 - The app was tested on one physical Mac.
 
 ## Your data
 
-Projects, tasks and history are stored in a local SQLite database, which is not encrypted. The server accepts connections only from your Mac. If you turn on session monitoring, Agentenda also reads the conversations in your Claude Code and Codex logs to show and move them; their text is not stored in the database. With cloud Codex or Claude Code, the approved request and the files it reads go to the provider under its own terms.
+Projects, tasks and history are stored in a local SQLite database, which is not encrypted. The server accepts connections only from your Mac. If you turn on session monitoring, Agentenda also reads the conversations in your Claude Code and Codex logs to show them and continue them in the other app; their text is not stored in the database. With cloud Codex or Claude Code, the approved request and the files it reads go to the provider under its own terms.
 
 Agentenda is meant for one user and does not protect you from other programs running under your account. Do not expose it through tunnels or a reverse proxy. Details: [Security](SECURITY.md) and [Architecture](ARCHITECTURE.md).
 

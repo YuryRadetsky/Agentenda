@@ -84,6 +84,8 @@ docs/images/home-en.png
 docs/images/home-ru.png
 docs/images/review-en.png
 docs/images/review-ru.png
+docs/images/sessions-en.png
+docs/images/sessions-ru.png
 docs/pilot.csv
 pyproject.toml
 release/Install Agentenda.command
