@@ -563,7 +563,7 @@ function settings(){
     if(ws.initialized||ws.roots.length)root.append(roots);
     const providers=el("div","card workspace-card");
     providers.id="monitor-settings";
-    providers.append(put(el("div","workspace-card-head"),put(el("div"),el("h2","",DeskI18n.t("Наблюдение за провайдерами")),el("p","sub",DeskI18n.t("Включай только те клиенты, метаданные которых хочешь видеть.")))));
+    providers.append(put(el("div","workspace-card-head"),put(el("div"),el("h2","",DeskI18n.t("Наблюдение за провайдерами")),el("p","sub",DeskI18n.t("Включай только те приложения, сессии которых хочешь видеть. Их переписка читается на этом Mac, чтобы показать и перенести её.")))));
     for(const [key,name,detail] of [["claude","Claude Code",DeskI18n.t("Локальный статус сессий и известных субагентов")],["codex","Codex",DeskI18n.t("Последний записанный статус turn, без доказательства живого процесса")]]){
         const toggle=el("input");toggle.type="checkbox";toggle.checked=!!ws.monitors[key];toggle.setAttribute("aria-label",DeskI18n.t("Наблюдение за ")+name);
         toggle.onchange=async()=>{try{await api("/api/workspace/monitors",{claude:key==="claude"?toggle.checked:!!ws.monitors.claude,codex:key==="codex"?toggle.checked:!!ws.monitors.codex});await refresh();toast(DeskI18n.t("Настройка сохранена"));}catch(e){toast(e.message,true);}};
@@ -1260,7 +1260,7 @@ function homeTasks(){
         const title=s.title==="Codex thread"?DeskI18n.t("Сессия Codex"):s.title;
         const meta=[p.name,s.provider,s.model!=="unknown"&&s.model].filter(Boolean).join(" · ");
         const open=()=>s.agents.length?openOrbit(s):mainAgent(s);
-        items.push({key:s.session_id,title,meta,details,state,outside:true,check:isLiveCheck(s),open,action:s.agents.length?DeskI18n.t("Открыть команду"):DeskI18n.t("Открыть"),at:signal,stale:!!liveError});
+        items.push({key:s.session_id,title,meta,details,state,outside:true,team:s.agents.length>0,check:isLiveCheck(s),open,action:s.agents.length?DeskI18n.t("Открыть команду"):DeskI18n.t("Открыть"),at:signal,stale:!!liveError});
     }
     return items.sort((a,b)=>String(b.at||"").localeCompare(String(a.at||"")));
 }
@@ -1347,6 +1347,117 @@ function homeRow(item,full=false){
     action.setAttribute("aria-label",item.action+" · "+item.title+" · "+item.meta);
     return put(row,icon,put(el("div","home-info"),el("strong","",item.title),el("div","home-meta",item.meta),flow&&!item.graph?null:detail),action,flow?stepList(flow):null);
 }
+// Work done in Claude Code or Codex themselves, and its transfer to the other app.
+let workList=null,workError="",workAll=false,workQuery="",workLoading=false,workMark="";
+const workUi=new Map(),workNames={claude:"Claude",codex:"Codex"},workOwners={claude:"Anthropic",codex:"OpenAI"};
+const workReasons=[
+    ["Choose an existing project folder",DeskI18n.t("Такой папки нет. Выбери другую.")],
+    ["Codex already has an older version",DeskI18n.t("В Codex эта работа уже продолжена отдельно, новые сообщения туда не попали. Скопируй описание и вставь его в новую сессию.")],
+    ["Codex no longer has",DeskI18n.t("В Codex эту сессию удалили или убрали в архив. Скопируй описание и вставь его в новую сессию.")],
+    ["Codex is not installed",DeskI18n.t("Codex не найден на этом Mac.")],
+    ["Codex did not answer",DeskI18n.t("Codex не ответил. Попробуй ещё раз.")],
+    ["Session log not found",DeskI18n.t("Сессия уже удалена.")]
+];
+// What one press does next: ask for the folder, warn about a session still at work, or move it.
+function workStep(work,ui){return !(ui.folder||work.project)?"folder":work.busy&&!ui.sure?"busy":"move";}
+// A session shown as a card needs no second row unless that row leads to its subagents.
+function liveBesideWorks(rows,works){const shown=new Set(works.map(w=>w.session_id));return rows.filter(x=>!shown.has(x.key)||x.team);}
+async function loadWorks(){
+    if(workLoading||page!=="live"||["#sessions","#graph"].includes(location.hash)||$("#modal").open)return;
+    workLoading=true;
+    try{workList=(await api("/api/sessions",{})).sessions;workError="";}catch(e){workError=e.message;}
+    workLoading=false;
+    const mark=JSON.stringify([workList,workError]);
+    if(mark!==workMark&&page==="live"&&!$("#modal").open&&!document.activeElement?.matches("#content input,#content select,#content textarea")){workMark=mark;render();}
+}
+function workCard(work){
+    const id=work.session_id,ui=workUi.get(id)||{},to=work.provider==="claude"?"codex":"claude",name=workNames[to];
+    const set=change=>{workUi.set(id,Object.assign(ui,change));render();};
+    const press=(text,cls,key,fn)=>{const b=btn(text,cls,fn);b.dataset.agent="work-"+key+":"+id;return b;};
+    const request=()=>({provider:work.provider,session_id:id,folder:ui.folder||work.project,lang:DeskI18n.language});
+    const move=async()=>{
+        if(ui.moving)return;
+        const step=workStep(work,ui);
+        if(step!=="move")return set({ask:step,error:"",result:null});
+        set({ask:"",error:"",result:null,moving:true});
+        try{const result=await api("/api/sessions/continue",request());set({moving:false,sure:false,result});}
+        catch(e){set({moving:false,error:e.message,...(e.message.includes("Choose an existing")?{ask:"folder",folder:""}:{})});}
+    };
+    const read=async()=>{
+        if(ui.reading)return;
+        ui.reading=ui.open=true;ui.readError=false;
+        try{const next=await api("/api/sessions/history",{provider:work.provider,session_id:id,before:ui.messages?ui.earlier:null});ui.reading=false;if(ui.open)set({messages:[...next.messages,...(ui.messages||[])],earlier:next.earlier});}
+        catch(e){set({reading:false,readError:true});}
+    };
+    const who=role=>role==="user"?DeskI18n.t("Ты"):workNames[work.provider];
+    const place=ui.folder||work.project,info=el("div","home-info"),folder=el("div","home-meta");
+    if(place){const label=el("span","",DeskI18n.t("Папка: ")+place.split("/").pop());label.title=place;put(folder,label," · ",press(DeskI18n.t("изменить"),"work-link","folder",()=>set({ask:ui.ask==="folder"?"":"folder"})));}
+    put(info,el("strong","",work.title||DeskI18n.t("Без названия")),
+        el("div","home-meta",(work.both?DeskI18n.t("Есть в Claude и Codex, последнее в ")+workNames[work.provider]:workNames[work.provider])+" · "+timeLabel(new Date(work.at*1000).toISOString())),
+        el("div","home-detail work-last",(work.last.role==="user"?DeskI18n.t("Ты")+": ":"")+work.last.text),place?folder:null,
+        put(el("div","home-meta"),press(ui.open?DeskI18n.t("Скрыть переписку"):DeskI18n.t("Показать переписку"),"work-link","history",()=>ui.open?set({open:false,messages:null,scroll:null}):read())));
+    const go=press(ui.moving?DeskI18n.t("Переносим…"):DeskI18n.t("Продолжить в ")+name,"home-action","move",move);
+    go.setAttribute("aria-disabled",String(!!ui.moving));go.setAttribute("aria-label",go.textContent+" · "+work.title);
+    const card=put(el("div","home-row work-card"),info,go),note=(...parts)=>{const box=put(el("div","work-note"),...parts);box.setAttribute("role","status");card.append(box);};
+    if(ui.ask==="folder"){
+        const known=[...new Set([place,...data.projects.map(p=>p.path),...(workList||[]).map(w=>w.project)].filter(Boolean))];
+        const pick=choice("work_folder:"+id,[["",DeskI18n.t("Выбери папку")],...known.map(x=>[x,x]),["other",DeskI18n.t("Другая папка…")]],ui.other?"other":place||"");
+        pick.dataset.agent="work-pick:"+id;pick.setAttribute("aria-label",DeskI18n.t("Папка проекта"));
+        pick.onchange=()=>set(pick.value==="other"?{other:true}:{other:false,folder:pick.value,ask:pick.value&&place?"":"folder"});
+        const path=input("work_path:"+id,ui.typed||"","/Users/…");path.dataset.agent="work-path:"+id;path.setAttribute("aria-label",DeskI18n.t("Полный путь к папке"));path.oninput=()=>{ui.typed=path.value;};
+        note(el("p","",DeskI18n.t("В какой папке продолжить работу?")),put(el("div","work-actions"),pick,ui.other?path:null,
+            press(DeskI18n.t("Продолжить в ")+name,"home-action","folder-go",()=>{if(ui.other){ui.folder=(ui.typed||"").trim();if(!ui.folder)return path.focus();}if(ui.folder||work.project)move();})));
+    }
+    if(ui.ask==="busy")note(el("p","",workNames[work.provider]+DeskI18n.t(" ещё работает в этой сессии. Если продолжить сейчас, оба будут менять одни файлы.")),
+        put(el("div","work-actions"),press(DeskI18n.t("Подожду"),"home-action","wait",()=>set({ask:""})),press(DeskI18n.t("Всё равно продолжить"),"home-action","sure",()=>{ui.sure=true;move();})));
+    if(ui.result){
+        const link=el("a","home-history",DeskI18n.t("Открыть ")+name);link.href=ui.result.provider==="codex"?"codex://threads/"+ui.result.session_id:"claude://resume?session="+ui.result.session_id;
+        note(el("p","",(ui.result.opened?DeskI18n.t("Открыто в ")+name+". ":DeskI18n.t("Сессия готова, но приложение не открылось. "))
+            +(ui.result.rules?DeskI18n.t("Напиши там «прочитай CLAUDE.md и продолжай»: сам Codex этот файл не читает."):DeskI18n.t("Напиши там «продолжай»."))
+            +" "+DeskI18n.t("После этого переписку получит ")+workOwners[to]+"."),link);
+    }
+    if(ui.error)note(el("p","home-error",workReasons.find(([part])=>ui.error.includes(part))?.[1]||DeskI18n.t("Не получилось. Исходная сессия не изменилась.")),
+        ui.ask==="folder"?null:put(el("div","work-actions"),press(DeskI18n.t("Попробовать снова"),"home-action","retry",move),place?press(DeskI18n.t("Скопировать описание"),"home-action","copy",async()=>{
+            try{
+                // Safari allows copying only when the text is promised during the press itself.
+                const text=api("/api/sessions/brief",request()).then(x=>new Blob([x.text],{type:"text/plain"}));
+                await navigator.clipboard.write([new ClipboardItem({"text/plain":text})]);toast(DeskI18n.t("Описание скопировано. Вставь его в новую сессию."));}
+            catch(e){toast(DeskI18n.t("Не удалось скопировать описание."),true);}
+        }):null));
+    if(ui.open){
+        const box=el("div","work-history");
+        box.tabIndex=0;box.setAttribute("aria-label",DeskI18n.t("Переписка"));
+        if(ui.readError)put(box,el("p","home-error",DeskI18n.t("Не удалось прочитать переписку.")),press(DeskI18n.t("Попробовать снова"),"work-link","read-again",read));
+        else if(!ui.messages)box.append(el("p","mini",DeskI18n.t("Загрузка…")));
+        if(ui.earlier)box.append(press(DeskI18n.t("Показать раньше")+" · "+ui.earlier,"work-link","earlier",read));
+        for(const m of ui.messages||[])box.append(put(el("div","work-message"),el("strong","",who(m.role)),el("p","",m.text)));
+        card.append(box);
+        // Kept as the distance from the end, so older messages can be added above.
+        if(ui.messages)requestAnimationFrame(()=>{box.scrollTop=box.scrollHeight-box.clientHeight-(ui.scroll||0);box.onscroll=()=>{ui.scroll=box.scrollHeight-box.clientHeight-box.scrollTop;};});
+    }
+    return card;
+}
+function shownWorks(){
+    const words=workQuery.trim().toLowerCase();
+    return workAll?(workList||[]).filter(w=>(w.title+" "+(w.project||"")).toLowerCase().includes(words)):(workList||[]).slice(0,3);
+}
+function worksBlock(liveRows){
+    const section=put(el("section","home-group"),el("h2","",DeskI18n.t("Запущено вне Agentenda"))),works=shownWorks();
+    section.dataset.state="outside";
+    if(workList?.length)section.append(el("p","mini",DeskI18n.t("Закончился лимит? Продолжи в другом приложении. Пока ты не напишешь там первое сообщение, лимит не тратится и переписка туда не отправляется.")));
+    if(workError)section.append(el("p","mini",DeskI18n.t("Не удалось обновить список сессий.")));
+    if(workAll){
+        const find=input("work_query",workQuery,DeskI18n.t("Найти по названию или проекту"));find.type="search";find.dataset.agent="work-query";find.setAttribute("aria-label",find.placeholder);
+        find.oninput=()=>{workQuery=find.value;render();};section.append(find);
+        if(!works.length)section.append(el("p","mini",DeskI18n.t("Ничего не найдено.")));
+    }
+    put(section,...liveBesideWorks(liveRows,works).map(x=>homeRow(x)),...works.map(workCard));
+    if(workList?.length>3){
+        const more=btn(workAll?DeskI18n.t("Показать меньше"):DeskI18n.t("Показать все")+" · "+workList.length,"work-link",()=>{workAll=!workAll;workQuery="";render();});
+        more.dataset.agent="work-all";section.append(more);
+    }
+    return section;
+}
 function monitorOff(){
     return put(el("div","home-line"),el("span","",DeskI18n.t("Сессии вне Agentenda не показываются")),btn(DeskI18n.t("Включить"),"home-action",()=>{
         go("settings");const panel=$("#monitor-settings");panel.scrollIntoView({block:"center"});panel.querySelector("input").focus({preventScroll:true});
@@ -1393,6 +1504,7 @@ function live(){
     for(const [state,label] of groups){
         if(state==="outside"&&liveReport&&!liveReport.claude_enabled&&!liveReport.codex_enabled)root.append(monitorOff());
         const rows=items.filter(x=>homeGroup(x)===state).sort((a,b)=>!!b.flow-!!a.flow);
+        if(state==="outside"&&(rows.length||workList?.length||workError)){root.append(worksBlock(rows));continue;}
         if(!rows.length)continue;
         const section=el("section","home-group"),list=rows.map((item,i)=>homeRow(item,!i&&(main||state!=="failed")));
         section.dataset.state=state;
@@ -1577,6 +1689,7 @@ setInterval(()=>{if(data&&!$("#modal").open&&page==="overview"&&(data.runs.some(
 
 setInterval(()=>{if(page==="live"&&!$("#modal").open)loadLive();},5000);
 setInterval(loadManagedLive,2000);
+setInterval(loadWorks,10000);setTimeout(loadWorks,500);
 setInterval(loadHistory,15000);
 
 setInterval(()=>{if(data&&["projects","overview","live"].includes(page)&&!$("#modal").open)refresh({passive:true}).catch(()=>{});},10000);

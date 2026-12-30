@@ -143,7 +143,7 @@ def match_project(cwd,projects):
     return None
 
 def project_slug(path):
-    return re.sub(r"[^a-zA-Z0-9_-]","-",str(path))
+    return re.sub(r"[^a-zA-Z0-9]","-",str(path))
 
 def session_agents(home,cwd,sid):
     try:d=safe_directory(home,"projects",project_slug(cwd),sid,"subagents")

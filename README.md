@@ -91,6 +91,7 @@ An offline macOS installer can be built from this repository: see its [Quick Sta
 - **Step-by-step plans** for design, research, releases and other work without code. The planner is local and does not call a model. You carry out each step yourself or approve a request.
 - **Agent roles** imported from your Claude and Codex definitions. An imported role is a description, not a running agent.
 - **Session monitoring** for Claude Code and Codex, based on local metadata. It can be out of date and does not prove that a session is active.
+- **Continue in the other app.** When the limit runs out in Claude Code, move the session to Codex with its conversation and project folder, or the other way round. You can close Agentenda afterwards. The original session is not changed.
 - **[Checked text requests](docs/ADAPTIVE.ru.md)** (guide in Russian): a request with a fixed JSON structure, a local check and your final decision.
 - **[Backup and recovery](BACKUP_RECOVERY.md)** of the local database.
 
@@ -101,13 +102,14 @@ The interface is available in English and Russian.
 - One code task runs at a time, and there are no completion notifications yet.
 - If the AI changes existing tests, the run stops. New tests must go into new files.
 - Claude Code as the worker for a code task is not yet verified with the real service; so far it is covered only by tests with a stand-in.
+- Moving sessions relies on internal log formats of Claude Code and Codex, so an update of either app can break it. Very long conversations move to Claude Code without their beginning.
 - Passing tests and a model's review do not prove that a change is correct. The decision is yours.
 - Agentenda limits the number of requests and the time, not the money spent.
 - The app was tested on one physical Mac.
 
 ## Your data
 
-Projects, tasks and history are stored in a local SQLite database, which is not encrypted. The server accepts connections only from your Mac. With cloud Codex or Claude Code, the approved request and the files it reads go to the provider under its own terms.
+Projects, tasks and history are stored in a local SQLite database, which is not encrypted. The server accepts connections only from your Mac. If you turn on session monitoring, Agentenda also reads the conversations in your Claude Code and Codex logs to show and move them; their text is not stored in the database. With cloud Codex or Claude Code, the approved request and the files it reads go to the provider under its own terms.
 
 Agentenda is meant for one user and does not protect you from other programs running under your account. Do not expose it through tunnels or a reverse proxy. Details: [Security](SECURITY.md) and [Architecture](ARCHITECTURE.md).
 

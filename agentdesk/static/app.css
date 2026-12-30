@@ -848,7 +848,7 @@ button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-vis
 .result-body { grid-column:1/-1; display:flex; flex-direction:column; gap:12px; min-width:0; }
 .result-body .task-actions { max-width:none; justify-content:flex-start; }
 .result-checks { margin:0; padding:0; list-style:none; display:grid; gap:6px; font-size:14px; }
-.home-action:disabled { opacity:.55; cursor:default; }
+.home-action:disabled,.home-action[aria-disabled="true"] { opacity:.55; cursor:default; }
 .task-flow { grid-column:1/-1; }
 .task-flow p { margin:4px 0 0; overflow-wrap:anywhere; }
 .task-steps { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; margin:8px 0 10px; padding:0; list-style:none; }
@@ -869,4 +869,18 @@ button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-vis
 .home-start-row select { flex:1 1 180px; min-width:0; max-width:100%; width:auto; }
 /* The form is already on the screen, so a second way to open it only distracts. */
 body:has(.home-start) #new-run { display:none; }
+.work-card { grid-template-columns:minmax(0,1fr) auto; }
+.work-last { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
+.work-link { padding:4px 0; border:0; background:none; color:var(--accent); font-size:inherit; }
+.work-link:hover { text-decoration:underline; }
+.work-note,.work-history { grid-column:1/-1; display:grid; grid-template-columns:minmax(0,1fr); gap:10px; min-width:0; padding-top:12px; border-top:1px solid var(--line); font-size:14px; }
+.work-note p { margin:0; }
+.work-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.work-actions select,.work-actions input { flex:1 1 220px; min-width:0; max-width:100%; width:auto; }
+.work-history { max-height:420px; overflow:auto; justify-items:start; }
+.work-message p { margin:2px 0 0; white-space:pre-wrap; overflow-wrap:anywhere; }
+.home-group > .mini { margin:0 0 10px; }
+.home-group > input[type="search"] { width:100%; margin-bottom:10px; }
+.home-group > .work-link { margin-top:10px; font-size:13px; }
+@container home (max-width: 540px) { .work-card { grid-template-columns:minmax(0,1fr); } .work-card > .home-action { grid-column:1; } }
 .selected-run .task-flow + .task-actions { max-width:none; justify-content:flex-start; margin:12px 0 0; }

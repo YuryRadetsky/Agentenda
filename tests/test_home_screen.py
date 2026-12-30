@@ -31,7 +31,8 @@ class HomeScreenTests(unittest.TestCase):
     def test_every_refusal_explained_on_screen_is_a_real_server_message(self):
         parts = self.node('const DeskI18n={t:x=>x};' + section('const startReasons=[', 'function startReason(')
                           + section('const resultReasons=[', 'function resultReason(')
-                          + 'console.log(JSON.stringify([...startReasons,...resultReasons,...localReasons].map(x=>x[0])))')
+                          + section('const workReasons=[', '// What one press does')
+                          + 'console.log(JSON.stringify([...startReasons,...resultReasons,...localReasons,...workReasons].map(x=>x[0])))')
         server = ''.join(p.read_text() for p in APP.parents[1].glob('*.py'))
         self.assertEqual([p for p in parts if p not in server], [])
 
@@ -191,6 +192,17 @@ class HomeScreenTests(unittest.TestCase):
         self.assertEqual(latest({'id': 'final', 'status': 'needs_review'}, first), 'final')
         self.assertEqual(latest({'id': 'final', 'status': 'running'}, first), 'final')
         self.assertEqual(latest({'id': 'old', 'status': 'needs_review'}, first | {'status': 'needs_review'}), 'first')
+
+    def test_a_transfer_asks_only_when_it_must(self):
+        steps = self.node(section('function workStep(', '// A session shown') + """console.log(JSON.stringify([
+            workStep({project:null},{}),workStep({project:null},{folder:'/a'}),workStep({project:'/a',busy:true},{}),
+            workStep({project:'/a',busy:true},{sure:true}),workStep({project:'/a'},{})]))""")
+        self.assertEqual(steps, ['folder', 'move', 'busy', 'move', 'move'])
+
+    def test_a_running_session_is_not_listed_twice(self):
+        rows = self.node(section('function liveBesideWorks(', 'async function loadWorks(') + """console.log(JSON.stringify(
+            liveBesideWorks([{key:'a'},{key:'b',team:true},{key:'c'}],[{session_id:'a'},{session_id:'b'}]).map(x=>x.key)))""")
+        self.assertEqual(rows, ['b', 'c'])
 
     def test_cancelled_adaptive_route_asks_for_nothing(self):
         with tempfile.TemporaryDirectory() as folder, patch('agentdesk.adaptive.available', return_value=True), \

@@ -181,6 +181,9 @@ class Handler(BaseHTTPRequestHandler):
                 from .managed_live import snapshot
                 result=snapshot(self.server.store,self.server.worktree_web.storage,
                                 active_route=getattr(self.server.worktree_web,'route_active',None))
+            elif self.path=="/api/sessions" or self.path.startswith("/api/sessions/"):
+                from .session_transfer import web
+                result=web(self.server.store,self.path.removeprefix("/api/sessions"),body)
             elif self.path=="/api/live" and not body:
                 result=self.server.store.live_snapshot()
                 result["system"]=self.server.system_monitor.snapshot()

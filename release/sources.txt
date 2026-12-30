@@ -39,6 +39,7 @@ agentdesk/quality_pipeline.py
 agentdesk/registry.py
 agentdesk/safe_io.py
 agentdesk/server.py
+agentdesk/session_transfer.py
 agentdesk/source_catalog.py
 agentdesk/static/adaptive.css
 agentdesk/static/adaptive.html
@@ -126,6 +127,7 @@ tests/test_provider_execution.py
 tests/test_quality_pipeline.py
 tests/test_release.py
 tests/test_security.py
+tests/test_session_transfer.py
 tests/test_source_catalog.py
 tests/test_system_stats.py
 tests/test_task_result.py

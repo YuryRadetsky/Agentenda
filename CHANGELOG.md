@@ -17,7 +17,9 @@
 - Choose an installed Ollama model instead of Codex for a code task. Codex edits the copy through its local mode with an empty profile, so no account usage is spent. A missing, replaced or remote model stops the task; it never falls back to the cloud. The same model reviews the diff, and the result window says so.
 - Accept a result when project files were saved again or copied without content changes; this used to be reported as a conflict.
 - Open the browser when the source checkout is started with `Start Agentenda.command`, and explain a busy port instead of printing only a system error.
+- Continue a Claude Code session in Codex, or a Codex session in Claude Code, from the home screen. The project folder is found from the edited files, the conversation can be read first, and the original session is not changed.
 - Write the watchdog report in one step, so it can no longer be read while still empty.
+- Show subagents of Claude Code sessions whose project folder has an underscore in its name.
 - Show every code task on the home screen as four steps (edit, tests, review, decision) with a plain explanation, requests used and, if it stopped, the step and the reason. Decisions come first; other Claude Code and Codex sessions have their own block, except those waiting for the owner. An empty screen offers the task form at once. The zero counters and their status filters are gone.
 - Keep an unsent task description when its window is closed, and warn before typing that another task is still running.
 - Show the same steps on the Tasks page, which used to call a finished task ready to start.
