@@ -29,7 +29,7 @@ from .worktrees import git
 CODEX_SECONDS = 60
 BUSY_SECONDS = 120
 PAGE = 20
-# shortcut: only the newest 60 logs of each app are listed, page the list when someone needs older work.
+# shortcut: only the newest 60 sessions of each app are listed, page the list when someone needs older work.
 MAX_LOGS = 60
 MOVED = {'ru': 'Сессия перенесена из Codex через Agentenda.', 'en': 'This session was moved from Codex by Agentenda.'}
 FROM = {'ru': 'Из Codex: ', 'en': 'From Codex: '}
@@ -152,6 +152,8 @@ def _read(provider, session_id, home, path=None):
             if row.get('type') == 'session_meta':
                 cwd = cwd or body.get('cwd')
                 source = source or body.get('source')
+                if path and isinstance(source, dict):
+                    break                        # a subagent never gets a card, skip the rest of its log
             elif body.get('type') == 'task_started':
                 opened = len(messages) if str(body.get('turn_id')).startswith('external-import-turn') else None
             elif body.get('type') == 'task_complete' and opened is not None:
@@ -472,12 +474,16 @@ def listing(providers, home=None, hidden=()):
                     logs.append((path.lstat().st_mtime, path))
             except OSError:
                 continue
-        for _, path in sorted(logs, reverse=True)[:MAX_LOGS]:
+        found = 0
+        for _, path in sorted(logs, reverse=True):
+            if found == MAX_LOGS:
+                break
             try:
                 card = _card(provider, path, home)
             except (OSError, ValueError):
                 continue
             if card and card['session_id'] not in cards:
+                found += 1
                 cards[card['session_id']] = card | {'title': names.get(card['session_id']) or card['title']}
     imports, groups = _imports(home), {}
     for sid, card in cards.items():
@@ -494,7 +500,7 @@ def listing(providers, home=None, hidden=()):
         project = card['project'] or next((c['project'] for _, _, c in group if c['project']), None)
         if project not in hidden:
             works.append({k: card[k] for k in ('provider', 'session_id', 'title', 'last', 'busy', 'at')}
-                         | {'project': project, 'both': len({c['provider'] for _, _, c in group}) > 1})
+                         | {'project': project, 'ids': [c['session_id'] for _, _, c in group], 'both': len({c['provider'] for _, _, c in group}) > 1})
     return sorted(works, key=lambda w: w['at'], reverse=True)
 
 

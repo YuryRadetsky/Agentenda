@@ -204,6 +204,13 @@ class HomeScreenTests(unittest.TestCase):
             ['/a/Shop','/a/Shop/.claude/worktrees/brave-name-1','/b/.codex/worktrees/1f/Shop'].map(folderName)))""")
         self.assertEqual(names, ['Shop', 'Shop (отдельная копия)', 'Shop (отдельная копия)'])
 
+    def test_history_shows_each_known_session_once(self):
+        found = self.node(section('function historyWorks(', 'function activity(') + """
+            const works=[{session_id:'b',ids:['a','b']},{session_id:'c',ids:['c']}],seen='session_observed';
+            const rows=[{action:seen,session_id:'a'},{action:seen,session_id:'b'},{action:seen,session_id:'x'},{action:'done',session_id:'c'},{action:seen,session_id:'c'}];
+            console.log(JSON.stringify([historyWorks(rows,works).map(w=>w&&w.session_id),historyWorks(rows,null).length]))""")
+        self.assertEqual(found, [['b', None, None, None, 'c'], 5])
+
     def test_a_running_session_is_not_listed_twice(self):
         rows = self.node(section('function liveBesideWorks(', 'async function loadWorks(') + """console.log(JSON.stringify(
             liveBesideWorks([{key:'a'},{key:'b',team:true},{key:'c'}],[{session_id:'a'},{session_id:'b'}]).map(x=>x.key)))""")

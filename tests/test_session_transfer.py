@@ -335,6 +335,7 @@ class ListingTests(SessionTransferTests):
         self.write(log, imported + [message('user', 'More', '2026-12-30T01:00:00Z'), message('assistant', 'Codex part', '2026-12-30T01:00:01Z')])
         work, = self.works()
         self.assertEqual((work['provider'], work['last']['text']), ('codex', 'Codex part'))
+        self.assertEqual(sorted(work['ids']), sorted([SID, THREAD]))                   # both sides lead to this card
         copy = transfer.continue_in_claude(THREAD, self.shop, self.home)
         work, = self.works()
         self.assertEqual((work['provider'], work['session_id']), ('codex', THREAD))   # the copy has nothing newer
@@ -351,6 +352,16 @@ class ListingTests(SessionTransferTests):
             {'type': 'response_item', 'payload': {'type': 'message', 'role': 'user', 'content': 'hi'}}])
         self.claude(('user', 'probe', {}), cwd='/private/tmp/probe')
         self.assertEqual(self.works(), [])
+
+    def test_helpers_do_not_push_real_sessions_off_the_list(self):
+        real = self.codex(('user', 'Real work'), cwd=self.shop)
+        os.utime(real, (time.time() - 600,) * 2)
+        for i in range(3):
+            thread = THREAD[:-1] + str(i)
+            self.write(real.with_name('rollout-2026-12-09T10-00-00-' + thread + '.jsonl'), [
+                {'type': 'session_meta', 'payload': {'id': thread, 'cwd': str(self.shop), 'source': {'subagent': {}}}}])
+        with patch.object(transfer, 'MAX_LOGS', 1):
+            self.assertEqual([w['title'] for w in self.works()], ['Real work'])
 
     def test_unchanged_logs_are_read_once(self):
         path = self.claude(('user', 'Add search', {}))
