@@ -1,6 +1,8 @@
 name: Local verification
 on:
+  # A branch with a pull request is checked once, by the pull_request event.
   push:
+    branches: [main]
   pull_request:
 permissions:
   contents: read
