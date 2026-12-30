@@ -199,6 +199,11 @@ class HomeScreenTests(unittest.TestCase):
             workStep({project:'/a',busy:true},{sure:true}),workStep({project:'/a'},{})]))""")
         self.assertEqual(steps, ['folder', 'move', 'busy', 'move', 'move'])
 
+    def test_a_separate_copy_is_named_after_its_project(self):
+        names = self.node('const DeskI18n={t:x=>x};' + section('function folderName(', '// A session shown') + """console.log(JSON.stringify(
+            ['/a/Shop','/a/Shop/.claude/worktrees/brave-name-1','/b/.codex/worktrees/1f/Shop'].map(folderName)))""")
+        self.assertEqual(names, ['Shop', 'Shop (отдельная копия)', 'Shop (отдельная копия)'])
+
     def test_a_running_session_is_not_listed_twice(self):
         rows = self.node(section('function liveBesideWorks(', 'async function loadWorks(') + """console.log(JSON.stringify(
             liveBesideWorks([{key:'a'},{key:'b',team:true},{key:'c'}],[{session_id:'a'},{session_id:'b'}]).map(x=>x.key)))""")

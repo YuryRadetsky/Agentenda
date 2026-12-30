@@ -1360,6 +1360,11 @@ const workReasons=[
 ];
 // What one press does next: ask for the folder, warn about a session still at work, or move it.
 function workStep(work,ui){return !(ui.folder||work.project)?"folder":work.busy&&!ui.sure?"busy":"move";}
+// Separate copies have made-up names; the project behind them is what the owner knows.
+function folderName(path){
+    const name=path.replace(/\/\.claude\/worktrees\/.*$/,"").split("/").pop();
+    return /\/\.(claude|codex)\/worktrees\//.test(path)?name+DeskI18n.t(" (отдельная копия)"):name;
+}
 // A session shown as a card needs no second row unless that row leads to its subagents.
 function liveBesideWorks(rows,works){const shown=new Set(works.map(w=>w.session_id));return rows.filter(x=>!shown.has(x.key)||x.team);}
 async function loadWorks(){
@@ -1391,12 +1396,12 @@ function workCard(work){
     };
     const who=role=>role==="user"?DeskI18n.t("Ты"):workNames[work.provider];
     const place=ui.folder||work.project,info=el("div","home-info"),folder=el("div","home-meta");
-    if(place){const label=el("span","",DeskI18n.t("Папка: ")+place.split("/").pop());label.title=place;put(folder,label," · ",press(DeskI18n.t("изменить"),"work-link","folder",()=>set({ask:ui.ask==="folder"?"":"folder"})));}
+    if(place){const label=el("span","",DeskI18n.t("Папка: ")+folderName(place));label.title=place;put(folder,label," · ",press(DeskI18n.t("изменить"),"work-link","folder",()=>set({ask:ui.ask==="folder"?"":"folder"})));}
     put(info,el("strong","",work.title||DeskI18n.t("Без названия")),
         el("div","home-meta",(work.both?DeskI18n.t("Есть в Claude и Codex, последнее в ")+workNames[work.provider]:workNames[work.provider])+" · "+timeLabel(new Date(work.at*1000).toISOString())),
         el("div","home-detail work-last",(work.last.role==="user"?DeskI18n.t("Ты")+": ":"")+work.last.text),place?folder:null,
         put(el("div","home-meta"),press(ui.open?DeskI18n.t("Скрыть переписку"):DeskI18n.t("Показать переписку"),"work-link","history",()=>ui.open?set({open:false,messages:null,scroll:null}):read())));
-    const go=press(ui.moving?DeskI18n.t("Переносим…"):DeskI18n.t("Продолжить в ")+name,"home-action","move",move);
+    const go=press(ui.moving?DeskI18n.t("Переносим…"):DeskI18n.t("Перенести в ")+name,"home-action","move",move);
     go.setAttribute("aria-disabled",String(!!ui.moving));go.setAttribute("aria-label",go.textContent+" · "+work.title);
     const card=put(el("div","home-row work-card"),info,go),note=(...parts)=>{const box=put(el("div","work-note"),...parts);box.setAttribute("role","status");card.append(box);};
     if(ui.ask==="folder"){
@@ -1405,11 +1410,11 @@ function workCard(work){
         pick.dataset.agent="work-pick:"+id;pick.setAttribute("aria-label",DeskI18n.t("Папка проекта"));
         pick.onchange=()=>set(pick.value==="other"?{other:true}:{other:false,folder:pick.value,ask:pick.value&&place?"":"folder"});
         const path=input("work_path:"+id,ui.typed||"","/Users/…");path.dataset.agent="work-path:"+id;path.setAttribute("aria-label",DeskI18n.t("Полный путь к папке"));path.oninput=()=>{ui.typed=path.value;};
-        note(el("p","",DeskI18n.t("В какой папке продолжить работу?")),put(el("div","work-actions"),pick,ui.other?path:null,
-            press(DeskI18n.t("Продолжить в ")+name,"home-action","folder-go",()=>{if(ui.other){ui.folder=(ui.typed||"").trim();if(!ui.folder)return path.focus();}if(ui.folder||work.project)move();})));
+        note(el("p","",DeskI18n.t("Какая папка у этого проекта?")),put(el("div","work-actions"),pick,ui.other?path:null,
+            press(DeskI18n.t("Перенести в ")+name,"home-action","folder-go",()=>{if(ui.other){ui.folder=(ui.typed||"").trim();if(!ui.folder)return path.focus();}if(ui.folder||work.project)move();})));
     }
-    if(ui.ask==="busy")note(el("p","",workNames[work.provider]+DeskI18n.t(" ещё работает в этой сессии. Если продолжить сейчас, оба будут менять одни файлы.")),
-        put(el("div","work-actions"),press(DeskI18n.t("Подожду"),"home-action","wait",()=>set({ask:""})),press(DeskI18n.t("Всё равно продолжить"),"home-action","sure",()=>{ui.sure=true;move();})));
+    if(ui.ask==="busy")note(el("p","",workNames[work.provider]+DeskI18n.t(" ещё работает в этой сессии. Если перенести сейчас, оба смогут менять одни и те же файлы.")),
+        put(el("div","work-actions"),press(DeskI18n.t("Подожду"),"home-action","wait",()=>set({ask:""})),press(DeskI18n.t("Всё равно перенести"),"home-action","sure",()=>{ui.sure=true;move();})));
     if(ui.result){
         const link=el("a","home-history",DeskI18n.t("Открыть ")+name);link.href=ui.result.provider==="codex"?"codex://threads/"+ui.result.session_id:"claude://resume?session="+ui.result.session_id;
         note(el("p","",(ui.result.opened?DeskI18n.t("Открыто в ")+name+". ":DeskI18n.t("Сессия готова, но приложение не открылось. "))
@@ -1442,9 +1447,9 @@ function shownWorks(){
     return workAll?(workList||[]).filter(w=>(w.title+" "+(w.project||"")).toLowerCase().includes(words)):(workList||[]).slice(0,3);
 }
 function worksBlock(liveRows){
-    const section=put(el("section","home-group"),el("h2","",DeskI18n.t("Запущено вне Agentenda"))),works=shownWorks();
+    const section=put(el("section","home-group"),el("h2","",DeskI18n.t("Твои сессии Claude и Codex"))),works=shownWorks();
     section.dataset.state="outside";
-    if(workList?.length)section.append(el("p","mini",DeskI18n.t("Закончился лимит? Продолжи в другом приложении. Пока ты не напишешь там первое сообщение, лимит не тратится и переписка туда не отправляется.")));
+    if(workList?.length)section.append(el("p","mini",DeskI18n.t("Закончился лимит в Claude? Перенеси сессию в Codex и работай дальше с того же места, или наоборот. Сам перенос лимит не тратит: переписка уйдёт в другой сервис, только когда ты напишешь там первое сообщение.")));
     if(workError)section.append(el("p","mini",DeskI18n.t("Не удалось обновить список сессий.")));
     if(workAll){
         const find=input("work_query",workQuery,DeskI18n.t("Найти по названию или проекту"));find.type="search";find.dataset.agent="work-query";find.setAttribute("aria-label",find.placeholder);

@@ -1560,15 +1560,15 @@ window.AgentDeskEnglish=Object.freeze({
   "Скрыть переписку": "Hide conversation",
   "Показать переписку": "Show conversation",
   "Переносим…": "Moving…",
-  "Продолжить в ": "Continue in ",
+  "Перенести в ": "Move to ",
   "Выбери папку": "Choose a folder",
   "Другая папка…": "Another folder…",
   "Папка проекта": "Project folder",
   "Полный путь к папке": "Full path to the folder",
-  "В какой папке продолжить работу?": "Which folder should the work continue in?",
-  " ещё работает в этой сессии. Если продолжить сейчас, оба будут менять одни файлы.": " is still working in this session. If you continue now, both will change the same files.",
+  "Какая папка у этого проекта?": "Which folder is this project in?",
+  " ещё работает в этой сессии. Если перенести сейчас, оба смогут менять одни и те же файлы.": " is still working in this session. If you move it now, both may change the same files.",
   "Подожду": "I'll wait",
-  "Всё равно продолжить": "Continue anyway",
+  "Всё равно перенести": "Move anyway",
   "Открыть ": "Open ",
   "Открыто в ": "Opened in ",
   "Сессия готова, но приложение не открылось. ": "The session is ready, but the app did not open. ",
@@ -1580,7 +1580,7 @@ window.AgentDeskEnglish=Object.freeze({
   "Описание скопировано. Вставь его в новую сессию.": "Description copied. Paste it into a new session.",
   "Не удалось скопировать описание.": "Could not copy the description.",
   "Показать раньше": "Show earlier",
-  "Закончился лимит? Продолжи в другом приложении. Пока ты не напишешь там первое сообщение, лимит не тратится и переписка туда не отправляется.": "Hit a limit? Continue in the other app. Until you write the first message there, no limit is used and the conversation is not sent.",
+  "Закончился лимит в Claude? Перенеси сессию в Codex и работай дальше с того же места, или наоборот. Сам перенос лимит не тратит: переписка уйдёт в другой сервис, только когда ты напишешь там первое сообщение.": "Hit a limit in Claude? Move the session to Codex and pick up where you left off, or the other way round. Moving uses no limit: the conversation goes to the other service only when you write the first message there.",
   "Не удалось обновить список сессий.": "Could not update the session list.",
   "Найти по названию или проекту": "Find by title or project",
   "Ничего не найдено.": "Nothing found.",
@@ -1590,6 +1590,8 @@ window.AgentDeskEnglish=Object.freeze({
   "В Codex эту сессию удалили или убрали в архив. Скопируй описание и вставь его в новую сессию.": "This session was deleted or archived in Codex. Copy the description and paste it into a new session.",
   "Переписка": "Conversation",
   "Не удалось прочитать переписку.": "Could not read the conversation.",
-  "Загрузка…": "Loading…"
+  "Загрузка…": "Loading…",
+  "Твои сессии Claude и Codex": "Your Claude and Codex sessions",
+  " (отдельная копия)": " (separate copy)"
 });
 window.AgentDeskEnglishReady=true;

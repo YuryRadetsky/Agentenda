@@ -305,6 +305,10 @@ class ListingTests(SessionTransferTests):
         with patch.object(transfer, '_rows', side_effect=AssertionError('read while monitoring is off')):
             self.assertEqual(self.works(()), [])
 
+    def test_a_preview_has_no_markup(self):
+        self.claude(('assistant', '## Done\n\nRun `make`, **then** check C# code.\n\n| What | State |\n|---|---|\n| Tests | pass |', {}))
+        self.assertEqual(self.works()[0]['last']['text'], 'Done Run make, then check C# code. What State Tests pass')
+
     def test_the_newest_log_of_a_session_wins(self):
         newest = self.claude(('user', 'Newest', {}))
         old = self.home / '.claude/projects/other' / newest.name

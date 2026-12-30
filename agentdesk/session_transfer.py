@@ -43,6 +43,7 @@ REMINDER = re.compile(r'^<system-reminder>.*?</system-reminder>', re.S | re.M)
 COMMAND = re.compile(r'<command-name>(.*?)</command-name>(?:.*?<command-args>(.*?)</command-args>)?', re.S)
 IMPORTED = re.compile(r'\[external_agent_tool_(call|result)[^\]\n]*\].*?\[/external_agent_tool_\1\]', re.S)
 IMPORTED_EDIT = re.compile(r'\[external_agent_tool_call: (?:%s)\]\nfile: (/[^\n]+)' % '|'.join(sorted(EDITORS)))
+MARKUP = re.compile(r'`+|\*\*|^#+ |^\|[-:| ]+\|$|^\| *| *\|$| \|(?= )', re.M)
 # Added by the apps around the owner's words, not written by the owner.
 SERVICE = ('<environment_context>', '<user_instructions>', '<permissions', '<turn_aborted>', '# AGENTS.md instructions',
            '<EXTERNAL SESSION IMPORTED>', '<task-notification>', '<local-command-', '[Request interrupted',
@@ -451,7 +452,7 @@ def _card(provider, path, home):
         hidden = session['helper'] or str(session['cwd']).startswith(('/private/tmp/', '/tmp/'))
         _CACHE[key] = version, None if hidden or not last else {
             'provider': provider, 'session_id': session['session_id'], 'title': session['title'], 'project': session['project'],
-            'cwd': session['cwd'], 'origin': session['origin'], 'last': last | {'text': ' '.join(last['text'].split())[:300]}}
+            'cwd': session['cwd'], 'origin': session['origin'], 'last': last | {'text': ' '.join(MARKUP.sub('', last['text']).split())[:300]}}
     card = _CACHE[key][1]
     return card and card | {'at': _time(card['last']['at']) or info.st_mtime, 'busy': time.time() - info.st_mtime < BUSY_SECONDS}
 
