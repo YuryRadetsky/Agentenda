@@ -8,7 +8,7 @@ Created by Yury Radetsky · Apache 2.0 · Developer alpha 0.1.0-alpha.31
 
 [Русская версия](README.ru.md) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Security](SECURITY.md)
 
-> **Developer preview, not production-ready.** The full cycle is covered by tests with a stand-in for the AI, and has run once with a real local model on a small sample project. It has not yet been validated with cloud Codex or Claude Code.
+> **Early developer preview.** See [current limits](#current-limits).
 
 ![Home screen with one task waiting for a decision and one in progress](docs/images/home-en.png)
 
@@ -109,7 +109,6 @@ The interface is available in English and Russian.
 - One code task runs at a time, and there are no completion notifications yet.
 - A result can be accepted only while the project is on the commit the task started from and has no uncommitted changes.
 - If the AI changes existing tests, the run stops. New tests must go into new files.
-- Claude Code as the worker for a code task is not yet verified with the real service; so far it is covered only by tests with a stand-in.
 - Continuing a session relies on internal log formats of Claude Code and Codex, so an update of either app can break it. Very long conversations open in Claude Code without their beginning.
 - Passing tests and a model's review do not prove that a change is correct. The decision is yours.
 - Agentenda limits the number of requests and the time. Claude Code also gets an estimated dollar limit per request; Codex has none.
