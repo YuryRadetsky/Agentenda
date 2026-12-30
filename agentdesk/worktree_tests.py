@@ -11,9 +11,13 @@ SHA=re.compile(r'[0-9a-f]{64}\Z')
 TIMEOUT=120
 
 
-def options(storage,jid):
-    _,_,work=load(storage,jid);out=[]
-    if (work/'tests').is_dir() and not (work/'tests').is_symlink():out.append({'id':'python-unittest','label':'Python unittest','argv':[sys.executable,'-B','-m','unittest','discover','-s','tests','-q']})
+def options(storage,jid):return detect(load(storage,jid)[2])
+
+
+def detect(work):
+    out=[]
+    # Exact case: macOS also answers for Tests/, which is not a Python suite.
+    if 'tests' in os.listdir(work) and not (work/'tests').is_symlink() and any((work/'tests').rglob('test*.py')):out.append({'id':'python-unittest','label':'Python unittest','argv':[sys.executable,'-B','-m','unittest','discover','-s','tests','-q']})
     swift=shutil.which('swift',path=environment()['PATH'])
     if swift and (work/'Package.swift').is_file():out.append({'id':'swift-package','label':'Swift Package tests','argv':[swift,'test']})
     npm=shutil.which('npm',path=environment()['PATH']);pkg=work/'package.json'

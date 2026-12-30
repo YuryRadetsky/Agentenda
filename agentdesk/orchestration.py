@@ -104,15 +104,20 @@ def preview(store,**fields):
         conn.execute('BEGIN');plan=build(conn,**fields)
     return {'plan':plan,'fingerprint':fingerprint(plan)}
 
+def insert(store,conn,plan,expected,identify):
+    """Save an approved plan as a run; identify(name) supplies run and task IDs."""
+    from .store import now,dump
+    rid=identify('run');created=now();title=plan['goal'][:180]
+    workflow={'id':'general-development','name':'План по цели','stages':4,'steps':plan['steps'],'orchestration':{k:v for k,v in plan.items() if k!='steps'}}
+    conn.execute('INSERT INTO runs VALUES (?,?,?,?,?,?)',(rid,plan['project_id'],'general-development',title,dump(workflow),created))
+    for ordinal,step in enumerate(plan['steps']):
+        conn.execute("INSERT INTO tasks(id,run_id,step_key,ordinal,spec,status,updated_at) VALUES (?,?,?,?,?,'pending',?)",(identify(step['key']),rid,step['key'],ordinal,dump(step),created))
+    store.event(conn,rid,None,'orchestration_created',{'kind':plan['kind'],'assignments':len(plan['steps'])-1,'fingerprint':expected,'execution':False})
+    return rid
+
 def create(store,expected,**fields):
-    from .store import uid,now,dump
+    from .store import uid
     with store.connection(True) as conn:
         plan=build(conn,**fields)
         if not isinstance(expected,str) or fingerprint(plan)!=expected:raise ValueError('Plan or definitions changed; preview again')
-        rid=uid();created=now();title=plan['goal'][:180]
-        workflow={'id':'general-development','name':'План по цели','stages':4,'steps':plan['steps'],'orchestration':{k:v for k,v in plan.items() if k!='steps'}}
-        conn.execute('INSERT INTO runs VALUES (?,?,?,?,?,?)',(rid,plan['project_id'],'general-development',title,dump(workflow),created))
-        for ordinal,step in enumerate(plan['steps']):
-            conn.execute("INSERT INTO tasks(id,run_id,step_key,ordinal,spec,status,updated_at) VALUES (?,?,?,?,?,'pending',?)",(uid(),rid,step['key'],ordinal,dump(step),created))
-        store.event(conn,rid,None,'orchestration_created',{'kind':plan['kind'],'assignments':len(plan['steps'])-1,'fingerprint':expected,'execution':False})
-        return {'run_id':rid}
+        return {'run_id':insert(store,conn,plan,expected,lambda _:uid())}

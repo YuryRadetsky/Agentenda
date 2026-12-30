@@ -9,6 +9,10 @@
 - Keep a paid answer and its reported usage while another local writer holds the database; a busy database no longer stops an approved route.
 - Let the owner free a task after a power loss, restart or server crash once its process has provably exited. Partial changes are kept and nothing is retried.
 - Stop serving the session token in web pages, where any local account could read it. Open the link printed at startup; the plain address no longer grants access.
+- List a new task on the home screen as soon as it is created, with its next step, instead of only after its first run.
+- Start a code task from one window with one approval: the plan shows the exact files, request text, tests, request limit and time limit before anything is created. The approved cycle edits a separate copy, runs offline tests, repairs once at most and reviews the diff. Repeating the approval never starts it again.
+- List a repaired result under decisions on the home screen; it was hidden among finished work.
+- Keep clicks that coincide with an automatic refresh of the page. Previously, the attempt history link could ignore them.
 
 ## 0.1.0-alpha.31 — P0 reliability developer preview
 

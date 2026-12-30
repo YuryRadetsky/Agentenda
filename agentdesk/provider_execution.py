@@ -109,13 +109,15 @@ class ProviderExecution:
             if any(a[k]!=row[k] for k in ('scope','provider','name','model','digest','source_path')):
                 raise ValueError('Catalog role changed; import and review a new plan')
             source='catalog_definition'
+        built_in=planned.get('availability')=='built_in'   # approved without any role instructions
+        if built_in:a=None
         if a is None:
-            if scope or p in ('claude','codex'):raise ValueError('No verified provider definition for this project and role')
+            if not built_in and (scope or p in ('claude','codex')):raise ValueError('No verified provider definition for this project and role')
             # Virtual workflow presets may pin the comparison baseline before approval.
             baseline = planned.get('model') if provider == 'codex' else None
             if baseline not in (None, '', 'default', 'inherit') and not available(baseline):
                 raise ValueError('Unsupported virtual Codex model preset')
-            definition={'source':'generic_virtual_role','model':baseline or 'inherit','digest':None,'path':None,'instructions':''}
+            definition={'source':'built_in_role' if built_in else 'generic_virtual_role','model':baseline or 'inherit','digest':None,'path':None,'instructions':''}
         else:
             if source=='registered_definition' and (config is None or registration(a,config)!='registered'):raise ValueError('Role is not registered at its expected provider path')
             fresh=parse_definition(Path(a['source_path']),provider,a['scope']).as_dict()
@@ -141,6 +143,7 @@ class ProviderExecution:
         role=short(role,'Role',64);brief=short(brief,'Explicit provider brief',1600)
         if CREDENTIAL.search(brief) or type(timeout_seconds) is not int or timeout_seconds not in (30,60,90,120) or type(include_dependencies) is not bool:raise ValueError('Invalid request limits or possible credential')
         task,epoch,spec,definition=self.eligibility(conn,task_id,provider,role)
+        if definition['source']=='built_in_role':raise ValueError('This role is limited to the approved code cycle')
         if bool(conn.execute('SELECT 1 FROM adaptive_routes WHERE run_id=?',(task['run_id'],)).fetchone())!=adaptive_authority:raise ValueError('Use the approved adaptive route controls')
         if self.conflict(conn,task_id):raise ValueError('Task already has an active execution')
         if conn.execute('SELECT count(*) FROM provider_jobs WHERE run_id=?',(task['run_id'],)).fetchone()[0]>=MAX_JOBS:raise ValueError('Provider plan limit reached')

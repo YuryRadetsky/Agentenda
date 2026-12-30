@@ -1,0 +1,128 @@
+"""Run the shipped home-screen code in Node; no browser or network is used."""
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from agentdesk.adaptive import cancel_route, custom_plan, execute, fingerprint
+from agentdesk.provider_transport import binary_identity
+from agentdesk.store import Store
+
+APP = Path(__file__).resolve().parents[1] / 'agentdesk' / 'static' / 'app.js'
+
+
+def section(start, end):
+    source = APP.read_text()
+    first = source.index(start)
+    return source[first:source.index(end, first)]
+
+
+@unittest.skipUnless(shutil.which('node'), 'Node is not installed')
+class HomeScreenTests(unittest.TestCase):
+    def node(self, script):
+        done = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def test_every_refusal_explained_on_screen_is_a_real_server_message(self):
+        parts = self.node('const DeskI18n={t:x=>x};' + section('const startReasons=[', 'function startReason(')
+                          + 'console.log(JSON.stringify(startReasons.map(x=>x[0])))')
+        server = ''.join(p.read_text() for p in APP.parents[1].glob('*.py'))
+        self.assertEqual([p for p in parts if p not in server], [])
+
+    def test_refresh_waits_until_the_press_becomes_a_click(self):
+        script = '''
+        const document=Object.assign(new EventTarget(),{activeElement:null}),modal=Object.assign(new EventTarget(),{open:false}),drawn=[],seen=[];
+        const previous={contains:()=>false,replaceWith:next=>drawn.push(next)},content={firstElementChild:previous};
+        const $=id=>id==="#modal"?modal:content;let data={},stateFingerprint="s",lastLiveFingerprint="l",page="live",tick=0;
+        const [overview,agents,projects,workflows,activity,settings]=Array(6).fill(()=>0),live=()=>++tick;
+        const fire=(type,extra={})=>document.dispatchEvent(Object.assign(new Event(type),{button:0},extra));
+        const wait=()=>new Promise(done=>setTimeout(done,200));
+        ''' + section('let viewPressed=false', 'let revealTeam=false;') + '''
+        (async()=>{
+          render();seen.push(drawn.length);                                  // idle: immediate
+          fire("pointerdown");render();render();seen.push(drawn.length);     // pressed: held back
+          fire("pointerup");seen.push(drawn.length);                         // the click has not arrived yet
+          document.addEventListener("click",()=>{render();seen.push(drawn.length);},{once:true});
+          fire("click");await wait();seen.push(drawn.length);                // handler renders now, held refresh follows
+          fire("pointerdown");render();fire("pointercancel");await wait();seen.push(drawn.length);   // scrolling by touch
+          fire("pointerdown",{button:2});render();seen.push(drawn.length);   // context menu never blocks refreshes
+          fire("pointerdown");render();modal.open=true;fire("pointerup");await wait();seen.push(drawn.length);
+          modal.open=false;modal.dispatchEvent(new Event("close"));seen.push(drawn.length);
+          const field={matches:()=>true,closest:()=>field};
+          document.activeElement=field;fire("pointerdown");render();fire("pointerup");await wait();
+          seen.push(drawn.length,stateFingerprint+lastLiveFingerprint);      // typing is kept; the next poll redraws
+          document.activeElement=null;flushView();seen.push(drawn.length);
+          Object.defineProperty(document,"closest",{value:()=>document});    // native menus may never report the release
+          fire("pointerdown");render();seen.push(drawn.length);
+          console.log(JSON.stringify(seen));
+        })();
+        '''
+        self.assertEqual(self.node(script), [1, 1, 1, 2, 3, 4, 5, 5, 6, 6, '', 7, 8])
+
+    def steps(self, runs, jobs, workflows=()):
+        script = 'let data=' + json.dumps({'runs': runs, 'workflows': list(workflows)}) + ',managedReading=' + json.dumps(jobs and {'jobs': jobs[0]}) + ''';
+        const managedActive=new Set(["running"]),managedAttention=new Set(["needs_review","obsolete"]);
+        ''' + section('function nextSteps(', '\nfunction ') + '''
+        console.log(JSON.stringify(nextSteps().map(({run,task,state})=>[run.id,task.id,state])));
+        '''
+        return self.node(script)
+
+    def test_task_is_listed_from_creation_until_an_attempt_takes_over(self):
+        task = lambda name, status, ready=False: {'id': name, 'status': status, 'ready': ready}
+        run = lambda *tasks: [{'id': 'r', 'tasks': list(tasks)}]
+        job = lambda status: ([{'id': 'j', 'run_id': 'r', 'task_id': 'a', 'status': status}],)
+        fresh = run(task('a', 'pending', True), task('b', 'pending'))
+        self.assertEqual(self.steps(fresh, ([],)), [['r', 'a', 'attention']])
+        self.assertEqual(self.steps(fresh, None), [])
+        for status in ('prepared', 'running', 'needs_review'):
+            self.assertEqual(self.steps(fresh, job(status)), [], status)
+        # A finished or cancelled attempt must not hide the step that comes next.
+        self.assertEqual(self.steps(run(task('a', 'done'), task('b', 'pending', True)), job('applied')), [['r', 'b', 'attention']])
+        self.assertEqual(self.steps(fresh, job('cancelled')), [['r', 'a', 'attention']])
+        self.assertEqual(self.steps(run(task('a', 'awaiting_approval'), task('b', 'pending', True)), ([],)), [['r', 'a', 'attention']])
+        self.assertEqual(self.steps(run(task('a', 'failed'), task('b', 'pending')), ([],)), [['r', 'a', 'failed']])
+        self.assertEqual(self.steps(run(task('a', 'running')), ([],)), [['r', 'a', 'recorded']])
+        self.assertEqual(self.steps(run(task('a', 'done'), task('b', 'cancelled')), ([],)), [])
+
+        # An outdated copy keeps its own row and must not hide another step.
+        self.assertEqual(self.steps(run(task('a', 'done'), task('b', 'pending', True)), job('obsolete')), [['r', 'b', 'attention']])
+        self.assertEqual(self.steps(fresh, job('obsolete')), [])
+        # Parallel work must not hide a step that waits for approval.
+        waiting = run(task('a', 'running'), task('b', 'awaiting_approval'), task('c', 'pending', True))
+        self.assertEqual(self.steps(waiting, job('running')), [['r', 'b', 'attention']])
+
+    def test_repaired_result_replaces_the_released_first_attempt(self):
+        def latest(*jobs):
+            return self.node('const managedActive=new Set(["running"]);' + section('function latestAttempt(', '\n}\n')
+                             + '\n}\nconsole.log(JSON.stringify(latestAttempt(' + json.dumps(jobs) + ',new Map()).id))')
+        first = {'id': 'first', 'status': 'released', 'route': {'status': 'awaiting_owner'}}
+        self.assertEqual(latest({'id': 'final', 'status': 'needs_review'}, first), 'final')
+        self.assertEqual(latest({'id': 'final', 'status': 'running'}, first), 'final')
+        self.assertEqual(latest({'id': 'old', 'status': 'needs_review'}, first | {'status': 'needs_review'}), 'first')
+
+    def test_cancelled_adaptive_route_asks_for_nothing(self):
+        with tempfile.TemporaryDirectory() as folder, patch('agentdesk.adaptive.available', return_value=True), \
+                patch('agentdesk.provider_execution.available', return_value=True):
+            store = Store(Path(folder) / 'test.db')
+            store.provider_execution.discovery = lambda p: {'identity': binary_identity(sys.executable), 'version': 'fixture'}
+            project = store.add_project('Example Store')
+            plan = custom_plan(project, {'title': 'Total', 'level': 'medium', 'brief': 'Compute 2+3',
+                                         'required': {'total': 'integer'}, 'expected': {'total': 5}}, 2)
+            execute(store, plan, fingerprint(plan),
+                    lambda queue, job, stop: queue.finish(job['id'], job['fence'], {'draft': '{"total":5}', 'usage': {}}))
+            state = store.state()
+            run = state['runs'][0]
+            self.assertEqual(run['tasks'][0]['status'], 'pending')
+            cancel_route(store, run['id'])
+            state = json.loads(json.dumps(store.state(), default=str))
+            self.assertTrue(state['runs'][0]['tasks'][0]['ready'])
+            self.assertEqual(self.steps(state['runs'], ([],), state['workflows']), [])
+
+
+if __name__ == '__main__':
+    unittest.main()

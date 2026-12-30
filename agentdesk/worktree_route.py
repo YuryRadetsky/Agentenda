@@ -174,9 +174,13 @@ def preview(storage, jid, brief, timeout, max_edits, discovery=discover, context
     if worktrees.preview(baseline['manifest']['repository'])['fingerprint'] != baseline['fingerprint']:
         raise ValueError('Source HEAD changed; review a new snapshot')
     editor = runner.preview_run(storage, jid, brief, timeout, discovery, context)
+    return route_plan(jid, baseline, editor, tests.options(storage, jid), max_edits, timeout)
+
+
+def route_plan(jid, baseline, editor, options, max_edits, timeout):
     commands = [{'kind': x['id'], 'command': x['argv'],
                  'tool_identity': binary_identity(x['argv'][0])}
-                for x in tests.options(storage, jid)]
+                for x in options]
     if not commands:
         raise ValueError('No supported offline tests on the approved baseline; use manual execution')
     manifest = {'route_id': jid, 'snapshot_fingerprint': baseline['fingerprint'],
