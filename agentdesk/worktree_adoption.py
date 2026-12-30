@@ -13,6 +13,12 @@ from .worktrees import load,review_snapshot,apply_preview,git,digest
 from .worktree_runner import status as execution_status
 
 
+class SourceNotReady(ValueError):
+    def __init__(self, check):
+        super().__init__('Source is not ready: '+check['reason'])
+        self.check=check
+
+
 def preview(store,storage,jid,sha,note,allow_unverified):
     if not isinstance(note,str) or not note.strip() or len(note)>1200 or CREDENTIAL.search(note) or type(allow_unverified) is not bool:raise ValueError('Provide an explicit review note without credentials')
     from . import worktree_route
@@ -25,7 +31,7 @@ def preview(store,storage,jid,sha,note,allow_unverified):
     report,patch=review_snapshot(storage,jid)
     if report['patch_sha256']!=sha:raise ValueError('Diff changed; inspect it again')
     check=apply_preview(storage,jid,sha)
-    if not check['ready']:raise ValueError('Source is not ready: '+check['reason'])
+    if not check['ready']:raise SourceNotReady(check)
     tests=[]
     for test in worktree_tests.options(storage,jid):
         evidence=worktree_tests.status(storage,jid,sha,test['id'])

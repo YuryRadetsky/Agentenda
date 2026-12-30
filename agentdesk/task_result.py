@@ -37,17 +37,26 @@ def preview(web,route_id):
     job=route.get('final_job_id') or route.get('current_job_id') or route_id
     result={'id':route_id,'run_id':run_id,'job_id':job,'status':route['status'],'stage':route.get('stage'),'local_model':route.get('local_model'),'agent':route.get('agent'),'error':route.get('error'),
             'attempts':len(attempts),'requests':route.get('reserved_model_calls',0),'checks':last.get('checks',[]),
-            'changes':[],'patch':None,'patch_truncated':False,'review':None,'expected':None,'blocked':None,
+            'changes':[],'patch':None,'patch_truncated':False,'patch_sha256':None,'review':None,'expected':None,
+            'blocked':None,'base':None,'current_commit':None,
             'closed':not open_tasks(store,run_id),'touched':touched(store,storage,run_id)}
     if route['status'] in ('starting','running'):return result   # the copy is still being edited
     try:
         report=worktrees.inspect(storage,job);sha=report['patch_sha256']
-        result.update({k:report[k] for k in ('changes','patch','patch_truncated')})
+        result.update({k:report[k] for k in ('changes','patch','patch_truncated','patch_sha256','base')})
         result['review']=worktree_reviewer.status(storage,job,sha).get('report')
     except (ValueError,OSError) as exc:
         result['blocked']=str(exc);return result
+    if route.get('final_patch_sha256') and sha!=route['final_patch_sha256']:
+        result['blocked']='Reviewed patch changed'
+        result['checks']=[check | {'status':'stale','verified':False} for check in result['checks']]
+        return result
+    if route.get('error')=='Final patch or check evidence is stale':
+        result['checks']=[check | {'status':'stale','verified':False} for check in result['checks']]
     if route['status']=='awaiting_owner' and not result['closed']:
         try:result['expected']=adoption.preview(store,storage,job,sha,NOTE,False)['fingerprint']
+        except adoption.SourceNotReady as exc:
+            result.update(blocked=str(exc),current_commit=exc.check.get('current_commit'))
         except ValueError as exc:result['blocked']=str(exc)
     return result
 

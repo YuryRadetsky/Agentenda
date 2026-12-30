@@ -226,8 +226,10 @@ def apply_preview(storage,jid,expected):
     record,_,_=load(storage,jid);result,patch=review_snapshot(storage,jid);source=Path(record['plan']['manifest']['repository'])
     if result['patch_sha256']!=expected:raise ValueError('Changes changed after review; inspect them again')
     if not result['changes']:raise ValueError('No changes to check')
-    if git(source,'rev-parse','HEAD').decode().strip()!=result['base']:
-        return {'ready':False,'reason':'source_commit_changed','merged':False}
+    current_commit=git(source,'rev-parse','HEAD').decode().strip()
+    if current_commit!=result['base']:
+        return {'ready':False,'reason':'source_commit_changed','base':result['base'],
+                'current_commit':current_commit,'merged':False}
     if git(source,'status','--porcelain=v1','--untracked-files=normal'):
         return {'ready':False,'reason':'source_checkout_dirty','merged':False}
     # Git also compares file times, so an unchanged file saved again looks modified

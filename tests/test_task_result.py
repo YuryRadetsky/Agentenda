@@ -38,6 +38,9 @@ class TaskResultTests(start_tests.TaskStartTests):
         self.assertEqual(result['status'], 'awaiting_owner')
         self.assertEqual([c['path'] for c in result['changes']], ['main.py'])
         self.assertIn('+value = 2', result['patch'])
+        log = self.web.action('test-status', {'id': result['job_id'], 'sha': result['patch_sha256'], 'kind': 'python-unittest'})
+        self.assertEqual(log['exit_code'], 0)
+        self.assertIn('unittest', log['command'])
         self.assertEqual([(c['kind'], c['status']) for c in result['checks']],
                          [('python-unittest', 'passed'), ('independent_review', 'reviewed')])
         self.assertEqual(result['review'], 'Synthetic independent review')
@@ -63,6 +66,33 @@ class TaskResultTests(start_tests.TaskStartTests):
         self.assertEqual(self.statuses()['produce'], 'pending')
         git(self.source, 'checkout', '--', 'main.py')
         self.assertTrue(self.result()['expected'])
+
+    def test_new_source_commit_keeps_review_evidence_and_blocks_acceptance(self):
+        original = self.run_task(first_fail=False)
+        git(self.source, 'commit', '--allow-empty', '-m', 'Project advanced')
+        advanced = git(self.source, 'rev-parse', 'HEAD').decode().strip()
+        blocked = self.result()
+        self.assertIsNone(blocked['expected'])
+        self.assertIn('source_commit_changed', blocked['blocked'])
+        self.assertEqual((blocked['base'], blocked['current_commit']), (self.base.decode().strip(), advanced))
+        self.assertEqual((blocked['checks'], blocked['patch'], blocked['review']),
+                         (original['checks'], original['patch'], original['review']))
+        with self.assertRaisesRegex(ValueError, 'source_commit_changed'):
+            self.web.action('task-accept', {'id': original['id'], 'expected': original['expected']})
+        self.assertEqual((self.source / 'main.py').read_text(), 'value = 1\n')
+        git(self.source, 'checkout', '--detach', self.base.decode().strip())
+        self.assertTrue(self.result()['expected'])
+
+    def test_changed_candidate_does_not_inherit_passing_checks(self):
+        original = self.run_task(first_fail=False)
+        from agentdesk.worktrees import load
+        _, _, work = load(self.storage, original['job_id'])
+        (work / 'main.py').write_text('value = 7\n')
+        changed = self.result()
+        self.assertIsNone(changed['expected'])
+        self.assertEqual(changed['blocked'], 'Reviewed patch changed')
+        self.assertTrue(all(c['status']=='stale' and not c['verified'] for c in changed['checks']))
+        self.assertEqual((self.source / 'main.py').read_text(), 'value = 1\n')
 
     def test_interrupted_acceptance_is_finished_without_a_second_application(self):
         result = self.run_task(first_fail=False)

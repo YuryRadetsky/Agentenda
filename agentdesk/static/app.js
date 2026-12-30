@@ -3,7 +3,7 @@ const $=q=>document.querySelector(q);
 const token=window.AgentdeskToken;
 let data=null,stateFingerprint="",page="live",activeRun=null,modalAction=null,searchText="",providerFilter="all",scopeFilter="all",effectiveProject="",registryReport=null,registryLoading=false,toastTimer;
 let updateNavigation=()=>{};
-const labels={sessions:DeskI18n.t("Сессии"),overview:DeskI18n.t("Задачи"),agents:DeskI18n.t("Агенты"),projects:DeskI18n.t("Проекты"),workflows:DeskI18n.t("Шаблоны процессов"),activity:DeskI18n.t("История"),live:DeskI18n.t("Работа сейчас"),settings:DeskI18n.t("Настройки")};
+const labels={review:DeskI18n.t("Проверить и принять"),sessions:DeskI18n.t("Сессии"),overview:DeskI18n.t("Задачи"),agents:DeskI18n.t("Агенты"),projects:DeskI18n.t("Проекты"),workflows:DeskI18n.t("Шаблоны процессов"),activity:DeskI18n.t("История"),live:DeskI18n.t("Работа сейчас"),settings:DeskI18n.t("Настройки")};
 const statuses={pending:[DeskI18n.t("Ожидает"),""],ready:[DeskI18n.t("Готово к запуску"),"purple"],running:[DeskI18n.t("Отмечена в работе"),"purple"],awaiting_approval:[DeskI18n.t("Нужно согласование"),"amber"],done:[DeskI18n.t("Завершено"),"green"],failed:[DeskI18n.t("Ошибка"),"red"],cancelled:[DeskI18n.t("Отменено"),"red"],skipped:[DeskI18n.t("Пропущено"),""]};
 const eventLabels={run_created:DeskI18n.t("Создан процесс"),local_draft_adopted:DeskI18n.t("Черновик передан в процесс"),local_execution_planned:DeskI18n.t("Локальный план"),local_execution_queued:DeskI18n.t("Локальный вызов в очереди"),local_execution_running:DeskI18n.t("Ollama выполняет задачу"),local_execution_succeeded:DeskI18n.t("Локальный черновик готов"),local_execution_failed:DeskI18n.t("Ошибка локального вызова"),local_execution_cancel_requested:DeskI18n.t("Запрос отмены Ollama"),local_execution_cancelled:DeskI18n.t("Локальный вызов отменен"),orchestration_created:DeskI18n.t("Создан план по цели"),rework_reset:DeskI18n.t("Сброшена проверка после доработки"),rework:DeskI18n.t("Возврат результата на доработку"),handoff_prepared:DeskI18n.t("Подготовлен черновик"),dynamic_proposed:DeskI18n.t("Предложен временный агент"),dynamic_approved:DeskI18n.t("Роль утверждена"),dynamic_rejected:DeskI18n.t("Роль отклонена"),dynamic_retired:DeskI18n.t("Роль закрыта"),dynamic_completed:DeskI18n.t("Результат специалиста записан"),execution_planned:DeskI18n.t("План симуляции"),execution_queued:DeskI18n.t("Симуляция в очереди"),execution_running:DeskI18n.t("Симуляция запущена"),execution_retry:DeskI18n.t("Повтор симуляции"),execution_failed:DeskI18n.t("Симуляция не удалась"),execution_cancelled:DeskI18n.t("Симуляция отменена"),execution_succeeded:DeskI18n.t("Симуляция завершена"),mcp_reported:DeskI18n.t("Отчет MCP (не проверен)")};
 const actions={rework:DeskI18n.t("Вернуть на доработку"),start:DeskI18n.t("Отметить начатой"),submit:DeskI18n.t("Записать результат"),approve:DeskI18n.t("Утвердить"),reject:DeskI18n.t("На доработку"),fail:DeskI18n.t("Ошибка"),retry:DeskI18n.t("Повторить"),cancel:DeskI18n.t("Отменить"),skip:DeskI18n.t("Пропустить")};
@@ -46,8 +46,8 @@ function go(target,{fromHistory=false}={}){
     if(!data||!Object.hasOwn(labels,target))return;
     if(!fromHistory&&(page!==target||revealTeam||graphRunId()||["#team","#graph","#timeline","#session-monitor"].includes(location.hash)))history.pushState({page:target},"","#"+target);
     document.title=labels[target]+" — Agentenda";
-    page=target;updateNavigation();
-    for(const b of document.querySelectorAll(".nav")){const active=b.dataset.page===target||(target==="workflows"&&b.dataset.page==="overview");b.classList.toggle("active",active);if(active)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");}$("#crumb").textContent=labels[target];render();window.scrollTo(0,0);if(target==="agents"&&!registryReport&&!registryLoading)loadDoctor();if(target==="live"){loadLive();loadLifecycle();}if(target==="live"||target==="overview")loadManagedLive();if(target==="activity")loadHistory();if(target==="sessions")loadWorks();}
+    page=target;if(target!=="review")reviewScreen=null;updateNavigation();
+    for(const b of document.querySelectorAll(".nav")){const active=b.dataset.page===(target==="review"?reviewLocation().back:target)||(target==="workflows"&&b.dataset.page==="overview");b.classList.toggle("active",active);if(active)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");}$("#crumb").textContent=labels[target];render();window.scrollTo(0,0);if(target==="agents"&&!registryReport&&!registryLoading)loadDoctor();if(target==="live"){loadLive();loadLifecycle();}if(target==="live"||target==="overview")loadManagedLive();if(target==="activity")loadHistory();if(target==="sessions")loadWorks();if(target==="review")loadReview();}
 function field(title,input){return put(el("label"),el("span","",title),input);}
 function input(name,value="",placeholder=""){const i=el("input");i.name=name;i.value=value;i.placeholder=placeholder;return i;}
 function choice(name,options,value){const s=el("select");s.name=name;for(const [id,title] of options){const o=el("option","",title);o.value=id;s.append(o);}if(value)s.value=value;return s;}
@@ -1401,6 +1401,8 @@ const localSteps={editing:DeskI18n.t("Модель меняет код в отд
 const secondTry=DeskI18n.t("Тесты не прошли. Идёт вторая, последняя попытка правки.");
 const routeSteps={editing:DeskI18n.t("Codex меняет код в отдельной копии."),repairing:secondTry,preparing_repair:secondTry,checking:DeskI18n.t("Идут тесты на этом Mac.")};
 const resultReasons=[
+    ["Final patch or check evidence is stale",DeskI18n.t("Подтверждение проверок устарело. Запусти новую задачу для свежих проверок.")],
+    ["Reviewed patch changed",DeskI18n.t("Изменения в копии отличаются от проверенных. Запусти новую задачу для свежих проверок.")],
     ["source_commit_changed",DeskI18n.t("После запуска в проекте появился новый коммит. Результат сделан для прежней версии.")],
     ["source_checkout_dirty",DeskI18n.t("В проекте есть незакоммиченные изменения. Закоммить или убери их, затем проверь снова.")],
     ["patch_conflict",DeskI18n.t("Изменения не накладываются на текущие файлы проекта.")],
@@ -1430,8 +1432,223 @@ function stopTask(id){
     modal(DeskI18n.t("Остановить задачу?"),[el("p","sub",DeskI18n.t("Уже отправленные запросы остаются в расходе. Проект не изменится, копия с наработками сохранится."))],DeskI18n.t("Остановить"),
         async()=>{await api("/api/worktrees/route-cancel",{id});return ()=>{toast(DeskI18n.t("Останавливаем. Это может занять несколько секунд."));loadManagedLive();};});
 }
+let reviewScreen=null;
+function reviewLocation(){
+    const params=new URLSearchParams(location.hash.split("?")[1]||"");
+    const id=params.get("id");
+    return {id:/^[a-f0-9]{32}$/.test(id||"")?id:null,back:params.get("from")==="overview"?"overview":"live"};
+}
+function reviewFiles(patch,changes){
+    const files=(patch||"").split(/^diff --git /m).slice(1);
+    if(files.length!==changes.length)return [];
+    return files.map((section,index)=>{
+        let before=null,after=null,added=0,deleted=0;
+        const rows=section.split("\n").slice(1);
+        if(rows.at(-1)==="")rows.pop();
+        const lines=rows.map(text=>{
+            const hunk=text.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+            if(hunk){before=Number(hunk[1]);after=Number(hunk[2]);return {text,kind:"hunk"};}
+            if(before===null)return {text,kind:"meta"};
+            if(text.startsWith("+")){added++;return {text,kind:"added",after:after++};}
+            if(text.startsWith("-")){deleted++;return {text,kind:"removed",before:before++};}
+            if(text.startsWith(" "))return {text,kind:"context",before:before++,after:after++};
+            return {text,kind:"meta"};
+        });
+        return {path:changes[index].path,added,deleted,lines};
+    });
+}
+async function loadReview({force=false,feedback=""}={}){
+    const {id}=reviewLocation();
+    if(!id)return;
+    const existing=reviewScreen?.id===id?reviewScreen:null;
+    if(existing&&(existing.loading||(!force&&existing.result)))return;
+    const state=existing||{id,selected:"",log:null,feedback:""};
+    reviewScreen=state;
+    Object.assign(state,{loading:true,error:"",feedback});
+    render();
+    try{
+        const result=await api("/api/worktrees/task-result",{id});
+        if(state.result?.patch_sha256!==result.patch_sha256)state.log=null;
+        state.result=result;
+    }catch(error){state.error=resultReason(error.message);}
+    finally{
+        state.loading=false;
+        if(reviewScreen===state&&page==="review")render();
+    }
+}
+async function reviewLog(state,kind){
+    if(state.log?.kind===kind){state.log=null;render();return;}
+    const r=state.result,log={kind,loading:true};
+    state.log=log;render();
+    try{log.receipt=await api("/api/worktrees/test-status",{id:r.job_id,sha:r.patch_sha256,kind});}
+    catch(e){log.error=resultReason(e.message);}
+    finally{log.loading=false;if(reviewScreen===state&&state.log===log)render();}
+}
+function finishReview(state,message){
+    if(reviewScreen===state)go(reviewLocation().back);
+    toast(message);
+    refresh().catch(()=>{});
+    loadManagedLive();
+}
+async function acceptReview(state){
+    if(reviewScreen!==state||state.loading||state.error||state.saving||!state.result?.expected
+        ||state.result.closed||state.result.touched||state.result.status!=="awaiting_owner")return;
+    state.saving=true;render();
+    try{
+        const done=await api("/api/worktrees/task-accept",{id:state.id,expected:state.result.expected});
+        finishReview(state,done.complete?DeskI18n.t("Принято. Изменения в проекте, осталось сделать коммит."):DeskI18n.t("Изменения в проекте. Часть этапов задачи осталась открытой."));
+    }catch(e){
+        state.saving=false;
+        if(reviewScreen===state)await loadReview({force:true,feedback:resultReason(e.message)});
+        else toast(resultReason(e.message),true);
+    }
+}
+function reviewCheckLabel(status){
+    return ({
+        passed:DeskI18n.t("пройдены"),reviewed:DeskI18n.t("выполнено"),
+        failed:DeskI18n.t("не пройдены"),stale:DeskI18n.t("результат устарел")
+    })[status]||DeskI18n.t("не выполнено");
+}
+function reviewBlock(state){
+    const r=state.result;
+    const blocker=r.blocked||(!["awaiting_owner","applied"].includes(r.status)?r.error:null);
+    if(!blocker&&!state.error)return null;
+    const changed=blocker?.includes("source_commit_changed");
+    const recheck=btn(DeskI18n.t("Проверить снова"),"secondary",()=>loadReview({force:true}));
+    recheck.dataset.agent="review-recheck";recheck.disabled=state.loading||state.saving;
+    const box=put(el("section","review-block"),el("h2","",DeskI18n.t("Пока нельзя принять")),
+        el("p","",state.error||resultReason(blocker,r.local_model,r.agent)));
+    box.setAttribute("aria-live","polite");
+    if(changed&&r.base&&r.current_commit)box.append(put(el("div","review-commits"),
+        put(el("span"),DeskI18n.t("Коммит запуска: "),el("code","",r.base.slice(0,8))),
+        put(el("span"),DeskI18n.t("Текущий коммит: "),el("code","",r.current_commit.slice(0,8)))));
+    const recovery=changed?el("p","sub",DeskI18n.t("Верни рабочую копию на исходный коммит и проверь снова или запусти новую задачу на текущей версии.")):null;
+    return put(box,put(el("div","review-recovery"),recovery,recheck));
+}
+function reviewDiff(r,state){
+    const files=reviewFiles(r.patch,r.changes);
+    const selected=files.find(file=>file.path===state.selected)||files[0];
+    const details=el("a","home-history",DeskI18n.t("Подробная страница"));
+    details.href="/worktrees#job="+r.job_id;
+    const select=(path,line)=>{
+        state.selected=path;
+        render();
+        if(line!==undefined)requestAnimationFrame(()=>{
+            if(reviewScreen!==state)return;
+            const target=$(".review-diff-line[data-line='"+line+"']");
+            target?.focus({preventScroll:true});target?.scrollIntoView({block:"nearest"});
+        });
+    };
+    let note=null;
+    if(r.review){
+        note=put(el("section","review-note"),el("h2","",DeskI18n.t("Замечания ревьюера")),el("p","",r.review));
+        for(const ref of r.review.matchAll(/(?:^|[\s`(])([^\s`():]+):(\d+)\b/g)){
+            const file=files.find(file=>file.path===ref[1]),line=Number(ref[2]);
+            if(file?.lines.some(row=>row.after===line)){
+                note.append(btn(DeskI18n.t("Перейти к ")+file.path+":"+line,"work-link",()=>select(file.path,line)));
+                break;
+            }
+        }
+    }
+    if(!selected)return put(el("div","review-evidence"),note,put(el("div","card"),el("p","sub",r.patch_truncated
+        ?DeskI18n.t("Diff превышает лимит предпросмотра. Полный патч можно сохранить на подробной странице.")
+        :DeskI18n.t("Построчный просмотр недоступен.")),
+        ...r.changes.map(file=>el("p","mini",file.path)),details));
+    const list=put(el("section","review-file-list"),el("h2","",DeskI18n.t("Изменённые файлы")));
+    for(const file of files){
+        const button=put(btn("","review-file",()=>select(file.path)),el("span","",file.path),
+            file.added?el("span","review-added-count","+"+file.added):null,
+            file.deleted?el("span","review-removed-count","−"+file.deleted):null);
+        button.title=file.path;button.dataset.agent="review-file:"+file.path;
+        button.setAttribute("aria-pressed",String(file===selected));
+        list.append(button);
+    }
+    const next=files[files.indexOf(selected)+1];
+    const nextFile=next?btn(DeskI18n.t("Следующий файл")+" →","small-btn",()=>select(next.path)):null;
+    if(nextFile)nextFile.dataset.agent="review-next";
+    const diff=put(el("section","review-diff"),put(el("div","review-diff-heading"),el("h2","",selected.path),nextFile));
+    const code=el("div","review-code");
+    code.tabIndex=0;code.setAttribute("aria-label",DeskI18n.t("Изменения построчно")+" · "+selected.path);
+    for(const line of selected.lines){
+        const row=put(el("div","review-diff-line "+line.kind),
+            el("span","review-line-number",line.before??""),el("span","review-line-number",line.after??""),el("code","",line.text));
+        if(line.after!==undefined){row.dataset.line=line.after;row.tabIndex=-1;}
+        code.append(row);
+    }
+    diff.append(code);
+    return put(el("div","review-evidence"),note,put(el("div","review-files"),list,diff),details);
+}
+function review(){
+    const root=put(el("div","page-stack review-page"),el("h1","page-title",DeskI18n.t("Проверить и принять")));
+    const state=reviewScreen,r=state?.result;
+    if(!r){
+        put(root,el("p","sub",state?.error||(reviewLocation().id?DeskI18n.t("Загружаем результат…"):DeskI18n.t("Результат недоступен."))));
+        if(state?.error)root.append(btn(DeskI18n.t("Проверить снова"),"secondary",()=>loadReview({force:true})));
+        return put(root,btn(DeskI18n.t("Решить позже"),"secondary",()=>go(reviewLocation().back)));
+    }
+    const run=data.runs.find(run=>run.id===r.run_id),projectName=project(run?.project_id)?.name;
+    put(root,put(el("div","review-task"),el("h2","",run?.title||DeskI18n.t("Результат задачи")),
+        el("p","sub",[projectName,r.local_model||named("Codex",r.agent)].filter(Boolean).join(" · "))));
+    const checks=el("ul","review-checks");
+    for(const check of r.checks){
+        const isReview=check.kind==="independent_review";
+        const title=(isReview?DeskI18n.t("Ревью: "):DeskI18n.t("Тесты: "))+reviewCheckLabel(check.status);
+        const testName=({"python-unittest":"Python unittest","swift-package":"Swift Package","npm-test":"npm test"})[check.kind];
+        const good=["passed","reviewed"].includes(check.status);
+        const link=!isReview&&testName&&r.patch_sha256&&check.verified?btn(
+            state.log?.kind===check.kind?DeskI18n.t("Скрыть лог"):DeskI18n.t("Посмотреть лог"),
+            "work-link",()=>reviewLog(state,check.kind)):null;
+        if(link){link.dataset.agent="review-log:"+check.kind;link.setAttribute("aria-expanded",String(state.log?.kind===check.kind));}
+        checks.append(put(el("li"),el("strong",good&&!isReview?"review-passed":"",title),
+            put(el("div","sub"),isReview?(r.review?DeskI18n.t("Прочти замечания ниже"):""):testName||check.kind,link?" · ":null,link)));
+    }
+    checks.append(put(el("li"),el("strong","",DeskI18n.t("Изменённых файлов: ")+r.changes.length)));
+    put(root,checks,reviewBlock(state));
+    if(state.feedback&&!state.error&&!r.blocked)root.append(el("p","warn-box",state.feedback));
+    if(state.log){
+        const log=state.log,receipt=log.receipt;
+        const excerpt=receipt?.verified&&receipt.output_excerpt;
+        root.append(put(el("section","review-log"),el("h2","",DeskI18n.t("Лог тестов")),
+            receipt?.command?el("pre","",receipt.command.join(" ")):null,
+            excerpt?el("pre","",excerpt):el("p","sub",log.loading?DeskI18n.t("Загрузка…"):log.error||DeskI18n.t("Вывод тестов недоступен."))));
+    }
+    if(r.local_model&&r.review)root.append(el("p","sub",DeskI18n.t("Ревью сделала та же локальная модель, она могла пропустить ошибки. Прочти изменения сам.")));
+    root.append(reviewDiff(r,state));
+    const available=r.status==="awaiting_owner"&&!r.closed&&!r.touched;
+    const later=btn(DeskI18n.t("Решить позже"),"secondary",()=>go(reviewLocation().back));
+    later.disabled=state.saving;
+    const reject=available?btn(DeskI18n.t("Отклонить результат"),"secondary",()=>{
+        modal(DeskI18n.t("Отклонить результат?"),[el("p","sub",DeskI18n.t("Проект не изменится, задача закроется. Копия и история сохранятся."))],
+            DeskI18n.t("Отклонить результат"),async()=>{
+                try{await api("/api/worktrees/task-reject",{id:state.id});}
+                catch(e){throw Error(resultReason(e.message));}
+                return ()=>finishReview(state,DeskI18n.t("Отклонено. Проект не изменён."));
+            });
+    }):null;
+    if(reject)reject.disabled=state.saving||state.loading;
+    const accept=btn(DeskI18n.t("Принять изменения"),"primary",()=>acceptReview(state));
+    accept.dataset.agent="review-accept";
+    accept.disabled=!available||!r.expected||!!state.error||state.loading||state.saving;
+    const application=projectName
+        ?DeskI18n.t("Изменения попадут в проект «{project}» и в индекс Git. Коммит и push сделаешь сам.").replace("{project}",()=>projectName)
+        :DeskI18n.t("Изменения попадут в проект и в индекс Git. Коммит и push сделаешь сам.");
+    const effect=available&&!r.blocked&&!state.error?application
+        :r.closed?DeskI18n.t("Задача уже закрыта."):r.touched?DeskI18n.t("Изменения уже могли попасть в проект. Сначала проверь файлы и индекс Git."):"";
+    if(!available&&!r.closed&&run&&(r.touched||r.status==="applied"))
+        root.append(btn(DeskI18n.t("Посмотреть результат"),"secondary",()=>openResult(state.id,run).catch(e=>toast(resultReason(e.message),true))));
+    return put(root,put(el("div","review-footer"),effect?el("p","sub",effect):null,
+        put(el("div","review-actions"),later,reject,accept)));
+}
 async function openResult(id,run){
-    const r=await api("/api/worktrees/task-result",{id}),ready=r.status==="awaiting_owner",applied=r.status==="applied",mark={A:"+",D:"−"};
+    const from=location.hash;
+    const r=await api("/api/worktrees/task-result",{id}),applied=r.status==="applied",mark={A:"+",D:"−"};
+    if(location.hash!==from)return;
+    if(r.status==="awaiting_owner"&&!r.touched){
+        reviewScreen={id,result:r,selected:"",log:null};
+        history.pushState({},"","#review?id="+id+"&from="+(page==="overview"?"overview":"live"));
+        go("review",{fromHistory:true});
+        return;
+    }
     const fold=(title,text,open)=>{const box=put(el("details","role-details"),el("summary","",title),el("div","task-result",text));box.open=!!open;return box;};
     const close=message=>async()=>{try{await api("/api/worktrees/task-reject",r.touched?{id,touched:true}:{id});}catch(e){throw Error(resultReason(e.message));}return ()=>{toast(message);loadManagedLive();};};
     const again=()=>createPlan(run.project_id,{goal:run.orchestration?.goal||run.title,constraints:run.orchestration?.constraints||"",kind:run.orchestration?.requested_kind||"auto",local_model:r.local_model,agent:r.agent,replaces:id});
@@ -1440,7 +1657,7 @@ async function openResult(id,run){
     const checks=r.checks.map(c=>el("li","",(({passed:"✓ ",reviewed:"✓ ",failed:"✕ "})[c.status]||"• ")+(c.kind==="independent_review"?DeskI18n.t("Независимое ревью"):DeskI18n.t("Тесты: ")+c.kind)+" · "+(({passed:DeskI18n.t("пройдены"),reviewed:DeskI18n.t("выполнено, прочти замечания ниже"),failed:DeskI18n.t("не пройдены")})[c.status]||DeskI18n.t("не выполнено"))));
     const body=[
         put(el("div","plan-summary"),el("strong","",run.title),el("p","mini",DeskI18n.t("Попыток: ")+r.attempts+(r.local_model?DeskI18n.t(" · запросов к ")+r.local_model+": ":named(DeskI18n.t(" · запросов к Codex: "),r.agent))+r.requests)),
-        !ready&&!applied?el("div","warn-box",resultReason(r.error||(r.status==="interrupted_unknown"?"Route deadline exceeded":""),r.local_model,r.agent)):r.blocked?el("div","warn-box",resultReason(r.blocked)):null,
+        !applied&&!r.touched?el("div","warn-box",resultReason(r.error||(r.status==="interrupted_unknown"?"Route deadline exceeded":""),r.local_model,r.agent)):r.blocked?el("div","warn-box",resultReason(r.blocked)):null,
         checks.length?put(el("ul","result-checks"),...checks):null,
         r.local_model&&r.review?el("p","sub",DeskI18n.t("Ревью сделала та же локальная модель, она могла пропустить ошибки. Прочти изменения сам.")):null,
         r.review?fold(DeskI18n.t("Замечания ревьюера"),r.review,true):null,
@@ -1451,12 +1668,6 @@ async function openResult(id,run){
     const accept=async()=>{let done;try{done=await api("/api/worktrees/task-accept",{id,expected:r.expected||""});}catch(e){throw Error(resultReason(e.message));}return ()=>{toast(done.complete?DeskI18n.t("Принято. Изменения в проекте, осталось сделать коммит."):DeskI18n.t("Изменения в проекте. Часть этапов задачи осталась открытой."));loadManagedLive();};};
     if(applied)return show(DeskI18n.t("Изменения уже в проекте"),[...body,el("p","sub",DeskI18n.t("Осталось закрыть задачу. Проект больше не изменится."))],DeskI18n.t("Закрыть задачу"),accept);
     if(r.touched)return show(DeskI18n.t("Проверь проект вручную"),[...body,el("p","sub",DeskI18n.t("Изменения уже могли попасть в проект. Закрытие задачи их не отменит.")),put(el("div","task-actions"),details)],DeskI18n.t("Закрыть задачу"),close(DeskI18n.t("Задача закрыта. Проверь файлы проекта перед коммитом.")));
-    if(ready){
-        const reject=btn(DeskI18n.t("Отклонить"),"secondary",()=>{closeModal();modal(DeskI18n.t("Отклонить результат?"),[el("p","sub",DeskI18n.t("Проект не изменится, задача закроется. Копия и история сохранятся."))],DeskI18n.t("Отклонить"),close(DeskI18n.t("Отклонено. Проект не изменён.")));});
-        const controls=put(el("div","task-actions"),reject,details);
-        if(r.expected)return show(DeskI18n.t("Проверь и прими"),[...body,el("p","sub",DeskI18n.t("Изменения попадут в файлы проекта и будут готовы к коммиту. Коммит сделаешь сам.")),controls],DeskI18n.t("Принять изменения"),accept);
-        return show(DeskI18n.t("Пока нельзя принять"),[...body,controls],DeskI18n.t("Проверить снова"),async()=>()=>{quiet();openResult(id,run).catch(e=>toast(resultReason(e.message),true));});
-    }
     return show(DeskI18n.t("Задача остановлена"),[...body,el("p","sub",DeskI18n.t("Проект не изменён. Уточни задачу, чтобы посмотреть новый план, или закрой её.")),
         put(el("div","task-actions"),btn(DeskI18n.t("Закрыть задачу"),"secondary",()=>{closeModal();modal(DeskI18n.t("Закрыть задачу?"),[el("p","sub",DeskI18n.t("Проект не изменится, задача закроется. Копия и история сохранятся."))],DeskI18n.t("Закрыть задачу"),close(DeskI18n.t("Задача закрыта.")));}),details)],
         DeskI18n.t("Уточнить задачу"),async()=>()=>{quiet();again();});
@@ -1893,7 +2104,7 @@ function replaceView(previous,next){
     replacement.focus({preventScroll:true});
     if(active.selectionStart!=null)replacement.setSelectionRange(active.selectionStart,active.selectionEnd);
 }
-function render(){if(!data)return;const content=$("#content");const views={overview,agents,projects,workflows,activity,live,settings,sessions};replaceView(content.firstElementChild,views[page]());}
+function render(){if(!data)return;const content=$("#content");const views={overview,agents,projects,workflows,activity,live,settings,sessions,review};replaceView(content.firstElementChild,views[page]());}
 let revealTeam=false;
 function requestedPage(){
     if(graphRunId()){revealTeam=false;runGraphError="";runGraphData=null;return "activity";}
@@ -1941,7 +2152,7 @@ function openDeskSearch(){
     const list=el("div","desk-results");
     const entries=[];
     function add(label,group,open){entries.push({label,group,open});}
-    for(const [id,title] of Object.entries(labels))add(title,DeskI18n.t("Раздел"),()=>go(id));
+    for(const [id,title] of Object.entries(labels))if(id!=="review")add(title,DeskI18n.t("Раздел"),()=>go(id));
     for(const p of data.projects)add(p.name,DeskI18n.t("Проект"),()=>{
         projectFilter="";
         go("projects");
@@ -2523,7 +2734,7 @@ function teamTimeline(s){
         if(text)link.title=text.textContent.trim();
     }
     function applyNavigation(){
-        const mobileProjects=!desktop.matches&&["projects","sessions"].includes(page);
+        const mobileProjects=!desktop.matches&&["projects","sessions","review"].includes(page);
         const collapsed=desktop.matches?compact:mobileProjects&&!mobileProjectsOpen;
         root.classList.toggle("compact-nav",desktop.matches&&collapsed);
         root.classList.toggle("mobile-project-nav",mobileProjects);

@@ -100,7 +100,7 @@ class HomeScreenTests(unittest.TestCase):
         const document=Object.assign(new EventTarget(),{activeElement:null}),modal=Object.assign(new EventTarget(),{open:false}),drawn=[],seen=[];
         const previous={contains:()=>false,replaceWith:next=>drawn.push(next)},content={firstElementChild:previous};
         const $=id=>id==="#modal"?modal:content;let data={},stateFingerprint="s",lastLiveFingerprint="l",page="live",tick=0;
-        const [overview,agents,projects,workflows,activity,settings,sessions]=Array(7).fill(()=>0),live=()=>++tick;
+        const [overview,agents,projects,workflows,activity,settings,sessions,review]=Array(8).fill(()=>0),live=()=>++tick;
         const fire=(type,extra={})=>document.dispatchEvent(Object.assign(new Event(type),{button:0},extra));
         const wait=()=>new Promise(done=>setTimeout(done,200));
         ''' + section('let viewPressed=false', 'let revealTeam=false;') + '''
@@ -210,6 +210,19 @@ class HomeScreenTests(unittest.TestCase):
             const rows=[{action:seen,session_id:'a'},{action:seen,session_id:'b'},{action:seen,session_id:'x'},{action:'done',session_id:'c'},{action:seen,session_id:'c'}];
             console.log(JSON.stringify([historyWorks(rows,works).map(w=>w&&w.session_id),historyWorks(rows,null).length]))""")
         self.assertEqual(found, [['b', None, None, None, 'c'], 5])
+
+    def test_review_groups_diffs_by_file_and_counts_only_hunk_lines(self):
+        diff = ("diff --git a/main.py b/main.py\n--- a/main.py\n+++ b/main.py\n"
+                "@@ -10,2 +10,3 @@\n-old\n+new\n+extra\n context\n"
+                "diff --git a/new file.py b/new file.py\n--- /dev/null\n+++ b/new file.py\n"
+                "@@ -0,0 +1 @@\n+test\n")
+        files = self.node(section('function reviewFiles(', 'async function loadReview(')
+                          + 'console.log(JSON.stringify(reviewFiles(' + json.dumps(diff)
+                          + ', [{path:"main.py"},{path:"new file.py"}])))')
+        self.assertEqual([(f['path'], f['added'], f['deleted']) for f in files],
+                         [('main.py', 2, 1), ('new file.py', 1, 0)])
+        self.assertEqual([(r.get('before'), r.get('after')) for r in files[0]['lines'][-4:]],
+                         [(10, None), (None, 10), (None, 11), (11, 12)])
 
     def test_sessions_search_project_names_and_match_both_apps(self):
         found = self.node('const DeskI18n={t:x=>x};' + section('function folderName(', '// A session shown')
