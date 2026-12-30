@@ -1,180 +1,125 @@
 # Agentenda
 
-**Your AI agents. One workspace.**
+**Give coding tasks to AI. Decide yourself what gets into your project.**
 
-A local-first workspace for planning, supervising, and reviewing AI coding-agent work.
+A local macOS workspace: describe a task, approve it once, then review the finished change before it touches your code.
 
 Created by Yury Radetsky · Apache 2.0 · Developer alpha 0.1.0-alpha.31
 
 [Русская версия](README.ru.md) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Security](SECURITY.md)
 
-> **Developer preview, not production-ready.** The workspace, manual workflows, and offline installation have been tested locally. Automated model execution, in particular repository edits and independent model review, remains experimental and requires additional live-provider validation.
+> **Developer preview, not production-ready.** The full cycle is covered by tests with a stand-in for the AI, and has run once with a real local model on a small sample project. It has not yet been validated with cloud Codex.
 
-![Agentenda task workspace showing a fictional checkout-retry workflow](docs/images/workflow-preview.png)
+![Home screen with one task waiting for a decision and one in progress](docs/images/home-en.png)
 
-*Actual alpha interface with a fictional, manually planned project. No model was called.*
+*Real interface, fictional projects. A scripted stand-in replaced Codex in all screenshots; no model was called.*
 
-## Why Agentenda exists
+## Why use it
 
-A coding agent is good at completing a task. Managing several agents across several projects is a different problem.
-
-Imagine that you have Claude Code investigating a bug, Codex implementing a fix, and another agent reviewing changes. Each has its own instructions, terminal, session history, and result. Now add a second project. You need to answer:
-
-- Which agent is responsible for what?
-- Is it actually working, waiting for approval, or just showing an old session?
-- What has to happen before the next task can start?
-- Did the implementation pass a real test, or did an agent simply report that it did?
-- What has been approved to access the project or use a provider?
-
-Agentenda puts those questions in one workspace without replacing your existing coding tools.
-
-**Think of it as a control tower for your AI team.** The agents are the pilots. Their own tools still do the work. Agentenda organizes the flight plan, shows available evidence, and keeps the final clearance with you. It does not magically create proof that an external agent is running or that its result is correct.
-
-## What changes in practice?
-
-| Without Agentenda | With Agentenda |
+| Coding agent on its own | With Agentenda |
 | --- | --- |
-| Multiple terminals and separate chat histories | A project-based workspace and available session observations |
-| Repeating agent instructions for each new task | A catalog of reusable roles and a proposed team for the task |
-| Manually tracking what must be done first | Tasks with explicit dependencies and approval gates |
-| Treating a model's report as a finished feature | Separate draft, verification evidence and owner acceptance |
-| Unsure what an integration will send | Preview of the scope and exact approved request |
+| Usually edits your working files | Edits a separate copy; your project changes only when you accept |
+| Tests and review happen if you ask | Tests and a review are part of every code task |
+| Hard to tell the cost in advance | The request and time limits are shown before the start |
+| Several sessions in several windows | All tasks on one screen, sorted by what needs you |
+| Code usually goes to the cloud | A small task can go to a model on your Mac |
 
-Agentenda is not another LLM, chat client, or agent framework. It works alongside Claude Code and Codex. You can also use its manual workflow without an AI account.
+**A good fit** if you often hand code changes to AI and want to check them before they reach your project.
 
-### Verified structured text routes
-
-The **Adaptive routing** workspace (`/adaptive`) lets you review an exact structured-text task, selected models, time limit and maximum number of requests before authorizing it. A virtual project does not share repository files. A local validator checks the required JSON fields and, if supplied, reference values; these checks do not prove general factual correctness. The queue and attempt history are persisted locally. Identical confirmations return the same run, a lost provider outcome is not automatically replayed, and the final checked response remains a draft until the owner accepts it. The history graph records attempts, validation and adoption separately, including incomplete reported usage. See [the guide](docs/ADAPTIVE.ru.md).
+**Probably not for you** if you ask AI for a change once a week, or prefer to edit together with it in a dialogue. Codex or Claude Code alone is enough for that.
 
 ## How it works
 
-The default planner is deterministic and local. It classifies a goal, finds matching roles from the selected project and catalog, and constructs a proposed workflow. It does not call an LLM simply to create a plan.
+1. **Describe.** Choose a project and write what should change.
+2. **Approve once.** You see the steps, tests, exact files, request text and limits. Nothing runs before you agree.
+3. **Let it work.** The AI edits a separate copy, then your project's tests run offline. If they fail, it gets one repair attempt. When they pass, a separate request reviews the change.
+4. **Accept or reject.** Tests, reviewer notes and the diff are in one window. Accepting puts the change into your project; you make the commit.
 
-```mermaid
-flowchart TD
-    G["You describe a goal"] --> P["Local planner proposes team and workflow"]
-    P --> O{"Owner reviews plan"}
-    O -->|"Approve"| E["Manual handoff or explicitly approved execution"]
-    E --> D["Draft or evidence"]
-    D --> R{"Owner reviews result"}
-    R -->|"Needs work"| E
-    R -->|"Accept"| N{"More eligible tasks?"}
-    N -->|"Yes"| E
-    N -->|"No"| F["Workflow complete"]
-    O -->|"Revise"| P
-```
+| Approve | Review and accept |
+| --- | --- |
+| ![Approval window with four steps and the request limit](docs/images/approve-en.png) | ![Result window with passed tests, reviewer notes and the diff](docs/images/review-en.png) |
 
-1. **Projects:** select a folder or create a virtual project. The tool does not move your source files.
-2. **Roles:** optionally import definitions from selected Claude Markdown and Codex TOML catalogs. An imported role is a definition, not automatically a running or natively installed agent.
-3. **Goal:** describe an outcome. Review the proposed team, tasks, dependencies, and deliverables.
-4. **Work:** carry out the task manually, or preview and authorize an experimental bounded provider request. External observations and Agentenda-managed work are displayed separately.
-5. **Review:** inspect the draft, available test or diff evidence, and limitations. Approve the result or request rework. Dependencies unlock according to the persisted workflow.
-
-An optional isolated repository path can prepare a snapshot of committed Git files for separately approved Codex editing, independent review, local tests, and controlled patch application. It is not an autonomous merge or deployment system.
-
-## Example: fix a checkout retry bug
-
-Suppose your app retries a failed request and occasionally submits an order twice. You want a fix with an explicit regression test rather than a confident chat answer.
-
-Create a task with the goal:
-
-```text
-Fix the duplicate-order bug when a checkout request retries.
-Keep the existing API contract. Demonstrate that retries are idempotent.
-Do not publish or merge anything.
-```
-
-The proposed debug workflow can look like this:
-
-| Stage | Suggested role | Expected result |
-| --- | --- | --- |
-| Plan | Engineer / planner | Reproduction, hypothesis, acceptance criteria |
-| Implementation | Engineer | Minimal change and affected components |
-| Independent review | Reviewer | Risks, correctness and regression findings |
-| Verification | Tester | Reproducible checks and their actual results |
-| Acceptance | You | Approve the result or request revision |
-
-Review and verification depend on the implementation; acceptance depends on both. In an isolated worktree, the optional automated quality check runs supported offline tests first, then requests one independent Codex review only if every test passes. You approve the exact patch and commands before any checks run; review output remains a draft, and applying changes is a separate decision. Missing suitable provider roles fall back to manual work rather than silently selecting a different provider. This illustrative scenario is not a recorded successful AI coding run.
-
-For an approved isolated snapshot with a supported test command, choose **Prepare automated workflow** to authorize an edit, offline tests, and at most one independent review of the generated text diff. Optionally authorize exactly one fresh repair if a verified test fails. This consumes at most three model requests, preserves failed candidates, and pauses for human acceptance. Model requests can consume your provider allowance; no token or price guarantee is implied. Review findings and any unsupported build/test commands still require human judgment. After applying an exact, verified patch, the owner can explicitly record review and test evidence in both workflow quality gates; final owner acceptance remains separate. Only Codex repository execution is implemented in this route; Claude text workflows remain separate.
-
-### Other useful scenarios
-
-- **Several projects at once:** inspect available external session metadata and managed work by project, without assuming all observed sessions are active.
-- **Design a feature:** plan UX requirements, design, independent review, and usability checks using a design-oriented workflow.
-- **Release readiness:** track a documented checklist, require independent review and verification, and leave the actual release decision to the developer.
+If something goes wrong, the task stops and explains why. An interrupted request is never repeated automatically, because it may already have been paid for.
 
 ## Quick start
 
-Requirements: macOS and Python 3.11 or newer. The local core needs no external Python runtime dependencies, backend account, API key, or paid service. Git is needed for isolated repository work. Providers and optional integrations have their own prerequisites and costs.
+You need macOS and Python 3.11 or newer. The app itself needs no account, API key or extra Python packages.
 
-### Try a fictional workspace
+1. Download or clone this repository.
+2. Double-click **Start Agentenda.command**. The app opens in your browser.
+3. Keep the Terminal window open while you work. Ctrl+C stops the app.
 
-From the repository directory, use an isolated database and port. The `--db` option belongs before the subcommand.
+Or start it from the repository folder:
+
+```sh
+python3.11 -m agentenda serve --open
+```
+
+The printed link contains a private key that changes with every start. If the page did not open, use the full link.
+
+### Your first code task
+
+The project must be a Git repository with at least one commit and tests that Agentenda can run: Python `unittest` in `tests`, a Swift package, or `npm test`. Commit your own changes first.
+
+You also need the [Codex CLI](https://github.com/openai/codex), signed in if you use the cloud. A code task makes up to three Codex requests, which use your account's allowance.
+
+Add the project, press **New task** and start with one small change.
+
+### Use a local model
+
+Install [Ollama](https://ollama.com) and a model that supports tool calling, then choose it under **Who does the work** in the new task window. Agentenda lists only models that qualify.
+
+- The Codex CLI is still required: it edits the files while the local model does the thinking. No Codex sign-in or allowance is used, and the code stays on your Mac.
+- Expect it to be slower and weaker than cloud models. In our one full run, a 9B model fixed two small bugs in about 9 minutes.
+- The same model writes and reviews the change, so read the diff yourself.
+- If the model is unavailable, the task stops. It never switches to the cloud.
+
+### Try it without a project
 
 ```sh
 DEMO_DIR="$(mktemp -d)"
 python3.11 -m agentenda --db "$DEMO_DIR/workspace.sqlite3" demo --name "Example Store"
-python3.11 -m agentenda --db "$DEMO_DIR/workspace.sqlite3" serve --port 8766
+python3.11 -m agentenda --db "$DEMO_DIR/workspace.sqlite3" serve --port 8766 --open
 ```
 
-Open the link printed in the terminal. It contains a private session key, which changes each time the server starts. The demo contains fictional tasks. Nothing calls a model or opens a real repository. Stop the server with Ctrl+C. To use the demo again, reuse its database path.
+The demo contains fictional tasks, calls no model and opens no real repository.
 
-### Start your own workspace
+An offline macOS installer can be built from this repository: see its [Quick Start](release/QUICK_START.md).
 
-```sh
-python3.11 -m agentenda serve
-```
+## What else is inside
 
-Open the link printed in the terminal, or add `--open` to open it automatically. The address without the key works only in a browser that has already opened the current link.
+- **Step-by-step plans** for design, research, releases and other work without code. The planner is local and does not call a model. You carry out each step yourself or approve a request.
+- **Agent roles** imported from your Claude and Codex definitions. An imported role is a description, not a running agent.
+- **Session monitoring** for Claude Code and Codex, based on local metadata. It can be out of date and does not prove that a session is active.
+- **[Checked text requests](docs/ADAPTIVE.ru.md)** (guide in Russian): a request with a fixed JSON structure, a local check and your final decision.
+- **[Backup and recovery](BACKUP_RECOVERY.md)** of the local database.
 
-In the dashboard, add a project folder or explore a virtual task. Select **New task**, enter a goal, and inspect the resulting plan. Use manual handoffs first; connect provider CLIs only when needed. English and Russian are supported.
+The interface is available in English and Russian.
 
-For the macOS offline installer built from this repository, follow [the bundled Quick Start](release/QUICK_START.md). This is an unsigned developer preview, not a notarized native Mac application. Use a release provided by the author or build it locally; no public package download is required for the source checkout.
+## Current limits
 
-## What is available in this alpha?
+- One code task runs at a time, and there are no completion notifications yet.
+- If the AI changes existing tests, the run stops. New tests must go into new files.
+- Claude Code cannot run code tasks here yet. Only Codex and local models through Ollama can.
+- Passing tests and a model's review do not prove that a change is correct. The decision is yours.
+- Agentenda limits the number of requests and the time, not the money spent.
+- The app was tested on one physical Mac.
 
-| Capability | Current scope |
-| --- | --- |
-| Manual projects, roles and workflows | Implemented and exercised with fictional projects |
-| Live and history | Managed jobs and best-effort local provider metadata; stale records are not verified liveness |
-| Optional text requests | Exact scoped preview, explicit authorization, bounded jobs, persisted drafts; synthetic-provider tested |
-| Code worktrees, review and tests | Experimental isolated path with separate permissions; real-provider edit/review validation outstanding |
-| Backup and recovery | Consistent local SQLite snapshot and recovery into a separate database |
-| macOS offline packaging | Clean build and upgrade verified on one physical Mac; a separate-machine check remains |
+## Your data
 
-A Claude/Codex login and usable allowance are separate from an executable compatibility check. A provider call can consume a subscription allowance or incur charges. Local automation enforces request count/deadline limits, not guaranteed provider billing.
+Projects, tasks and history are stored in a local SQLite database, which is not encrypted. The server accepts connections only from your Mac. With cloud Codex, the approved request and the files it reads go to the provider under its own terms.
 
-## Architecture and data boundaries
-
-```text
-Browser UI (localhost)
-    │
-    ├── Projects and role catalog
-    ├── Goal planner → workflow state machine
-    ├── Live observations and review history
-    └── Explicit approval → bounded execution adapters
-                                  │
-                        Optional provider CLI / worktree
-    │
-SQLite — local state, not a cloud service
-```
-
-The browser communicates with a loopback HTTP server. SQLite persists projects, workflow snapshots, task states, decisions and available evidence. Data stays on the machine for the core workflow. Optional provider requests send the previewed context to the requested provider; their own data handling and billing rules apply.
-
-This is single-user software, not a hardened isolation boundary against other programs running under your account. SQLite is not encrypted at rest. Do not expose the dashboard through tunnels or reverse proxies. See [Security](SECURITY.md), [Architecture](ARCHITECTURE.md), and [backup and recovery](BACKUP_RECOVERY.md).
+Agentenda is meant for one user and does not protect you from other programs running under your account. Do not expose it through tunnels or a reverse proxy. Details: [Security](SECURITY.md) and [Architecture](ARCHITECTURE.md).
 
 ## Development
-
-Python 3.11+, optional MCP dependency, and Node with access to Acorn for localization validation. See [Development guide](docs/DEVELOPMENT_GUIDE.md) for installing extras, testing, building the offline ZIP, and integrating MCP.
 
 ```sh
 python3.11 -m unittest discover -s tests -q
 node --expose-internals scripts/check_i18n.cjs
 ```
 
-Tests use fictional data and fake provider responses. They do not authenticate with model services or prove the quality of actual provider responses. The initial preview focuses on predictable workflow behavior, privacy boundaries, and recoverable local state.
+Tests use fictional data and never call a model. See the [Development guide](docs/DEVELOPMENT_GUIDE.md) for optional dependencies, the installer and MCP. Suggestions are welcome as issues and pull requests.
 
-## License and author
+## License
 
-Created by **Yury Radetsky**. Distributed under the [Apache License 2.0](LICENSE); see [NOTICE](NOTICE). Optional dependencies and external providers retain their own licenses and terms.
+Created by **Yury Radetsky** under the [Apache License 2.0](LICENSE); see [NOTICE](NOTICE). Optional dependencies and external providers keep their own licenses and terms.

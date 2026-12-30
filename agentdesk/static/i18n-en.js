@@ -759,7 +759,7 @@ window.AgentDeskEnglish=Object.freeze({
   "Обновить снимок": "Update snapshot",
   "Обновление недоступно": "Update unavailable",
   "Обновление…": "Updating…",
-  "Обновлено в ": "Updated in ",
+  "Обновлено в ": "Updated at ",
   "Обновлено: ": "Updated: ",
   "Общая роль": "General role",
   "Общие": "General",

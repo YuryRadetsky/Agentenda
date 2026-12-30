@@ -76,7 +76,12 @@ docs/PILOT.ru.md
 docs/PROVIDER_READINESS.md
 docs/SPEC.ru.md
 docs/VALIDATION.ru.md
-docs/images/workflow-preview.png
+docs/images/approve-en.png
+docs/images/approve-ru.png
+docs/images/home-en.png
+docs/images/home-ru.png
+docs/images/review-en.png
+docs/images/review-ru.png
 docs/pilot.csv
 pyproject.toml
 release/Install Agentenda.command
