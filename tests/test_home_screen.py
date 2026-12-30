@@ -35,6 +35,55 @@ class HomeScreenTests(unittest.TestCase):
         server = ''.join(p.read_text() for p in APP.parents[1].glob('*.py'))
         self.assertEqual([p for p in parts if p not in server], [])
 
+    def flow(self, route, state, jobs=()):
+        route = {'step': 'edit', 'stage': 'editing', 'status': 'running', 'reserved': 1, 'limit': 3, 'seconds_left': 601, 'job_id': 'a1'} | route
+        return self.node('const DeskI18n={t:x=>x};' + section('const named=', 'function createPlan(') + section('const localSteps=', 'function stopTask(')
+                         + section('const stepNames=', 'function stepList(')
+                         + 'console.log(JSON.stringify(taskFlow(' + json.dumps([route, state, list(jobs)])[1:-1] + ')))')
+
+    def test_task_shows_its_step_and_the_reason_it_stopped(self):
+        marks = lambda flow: [s[1] for s in flow['steps']]
+        editing = self.flow({'agent': 'claude'}, 'active')
+        self.assertEqual(marks(editing), ['now', '', '', ''])
+        self.assertIn('Claude Code', editing['note'])
+        self.assertIn('1', editing['usage'])
+        self.assertIn('11', editing['usage'])                       # a limit, rounded up to minutes
+        self.assertIn('Тесты не прошли', self.flow({'stage': 'repairing'}, 'active')['note'])
+        checking = {'step': 'tests', 'stage': 'checking'}
+        self.assertEqual(marks(self.flow(checking, 'active', [{'id': 'a1', 'review': []}])), ['ok', 'now', '', ''])
+        self.assertEqual(marks(self.flow(checking, 'active', [{'id': 'a1', 'review': [{'status': 'running'}]}])), ['ok', 'ok', 'now', ''])
+        self.assertEqual(marks(self.flow({'step': 'decision', 'status': 'awaiting_owner'}, 'attention')), ['ok', 'ok', 'ok', 'now'])
+        stopped = {'step': 'tests', 'stage': 'stopped', 'status': 'needs_attention', 'error': 'Quality check did not pass; budget'}
+        failed = self.flow(stopped, 'failed', [{'id': 'a1', 'adoption_status': 'not_started'}])
+        self.assertEqual(marks(failed), ['ok', 'bad', '', ''])
+        self.assertIn('Проект не изменён', failed['note'])
+        self.assertNotIn('ревью', failed['note'])                   # the step is known, so the reason names it
+        self.assertIn('Ревью', self.flow(stopped | {'step': 'review'}, 'failed')['note'])
+        # An application that was started may have changed the project already.
+        self.assertNotIn('Проект не изменён', self.flow(stopped, 'failed', [{'id': 'a1', 'adoption_status': 'interrupted_unknown'}])['note'])
+
+    def test_background_refresh_keeps_menus_and_typing(self):
+        script = """
+        let page='overview',activeRun='r',drawn=0,managedSignature='s',flow={steps:[['Edit','now']],note:'n',usage:'17'},focused=false;
+        const location={hash:''},line={textContent:''},document={activeElement:{matches:()=>focused}};
+        const $=id=>id==='#modal'?{open:false}:id==='.selected-run .task-flow .mini'?line:id==='.home-board'?{}:null;
+        const homeTasks=()=>[{run:'r',flow,action:'Stop'}],render=()=>{drawn++;taskSignature=flowState(shownTask());};
+        """ + section('let taskSignature=', 'async function loadManagedLive(') + """
+        const seen=[];render();paintManaged();seen.push(drawn);
+        flow={...flow,usage:'16'};paintManaged();seen.push(drawn,line.textContent);      // only the time left changed
+        flow={...flow,steps:[['Edit','ok']]};paintManaged();seen.push(drawn);             // the step changed
+        page='live';focused=true;paintManaged();seen.push(drawn,managedSignature);        // typing; the next poll retries
+        focused=false;paintManaged();seen.push(drawn);
+        console.log(JSON.stringify(seen));
+        """
+        self.assertEqual(self.node(script), [1, 1, '16', 2, 2, '', 3])
+
+    def test_a_session_that_waits_for_the_owner_is_never_hidden_below(self):
+        groups = self.node(section('const homeGroup=', '\n') + ';console.log(JSON.stringify(' + json.dumps([
+            {'state': 'attention', 'outside': True}, {'state': 'attention', 'outside': True, 'check': True}, {'state': 'active', 'outside': True},
+            {'state': 'recorded', 'outside': True}, {'state': 'done', 'outside': True}, {'state': 'active'}, {'state': 'recorded'}, {'state': 'failed'}]) + '.map(homeGroup)))')
+        self.assertEqual(groups, ['attention', 'outside', 'outside', 'outside', 'done', 'active', 'active', 'failed'])
+
     def test_claude_tasks_are_never_described_as_codex(self):
         lines = self.node('const DeskI18n={t:x=>x};' + section('const named=', 'function createPlan(')
                           + section('const localSteps=', 'function stopTask(')

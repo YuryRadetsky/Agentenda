@@ -172,6 +172,31 @@ class ManagedLiveTests(TestCase):
             self.assertEqual(data['jobs'][0]['id'],self.jid);self.assertEqual(data['jobs'][0]['status'],'prepared');self.assertNotIn(str(self.repo),json.dumps(data))
         finally:app.shutdown();app.server_close();worker.join(timeout=3)
 
+    def test_route_says_where_and_why_a_task_stopped(self):
+        self.create()
+        check = lambda kind, status: {'kind': kind, 'status': status}
+        passed, reviewed = check('python-unittest', 'passed'), check('independent_review', 'reviewed')
+        done = lambda *checks: [{'edit_status': 'review_required', 'checks': list(checks)}]
+        cases = [
+            ('running', 'editing', [], 'edit'), ('running', 'repairing', done(check('python-unittest', 'failed')), 'edit'),
+            ('running', 'checking', done(), 'tests'), ('awaiting_owner', 'review', done(passed, reviewed), 'decision'),
+            ('needs_attention', 'stopped', [{'edit_status': 'failed', 'checks': []}], 'edit'),
+            ('needs_attention', 'stopped', done(check('python-unittest', 'failed'), check('independent_review', 'not_completed')), 'tests'),
+            ('needs_attention', 'stopped', done(passed, check('independent_review', 'failed')), 'review'),
+            ('cancelled', 'stopped', done(passed, check('independent_review', 'cancelled')), 'review'),
+            ('needs_attention', 'stopped', [], 'edit'),
+            ('needs_attention', 'stopped', done(), 'tests'),   # edited, but the checks never started
+        ]
+        for status, stage, attempts, step in cases:
+            with self.subTest(status=status, step=step):
+                self.write('route.json', dict(route_id=self.jid, status=status, stage=stage, reserved_model_calls=1, max_model_calls=3,
+                                              expires_at=self.now+42, attempts=attempts, error='Detected test commands changed'))
+                route = snapshot(self.store, self.storage, clock=lambda: self.now, active_route=('route', self.jid))['jobs'][0]['route']
+                self.assertEqual((route['step'], route['error']), (step, 'Detected test commands changed'))
+        self.write('route.json', dict(route_id=self.jid, status='needs_attention', stage='stopped', reserved_model_calls=1, max_model_calls=3,
+                                      expires_at=self.now+42, attempts=done(), error='Editor produced no candidate patch'))
+        self.assertEqual(self.snap()['jobs'][0]['route']['step'], 'edit')
+
     def test_route_budget_and_interruption(self):
         self.create()
         route = dict(route_id=self.jid, status='running', stage='checking',

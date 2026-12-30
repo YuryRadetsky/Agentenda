@@ -378,6 +378,24 @@ def _text_jobs(conn, now, *, run_id=None):
     return result,truncated
 
 
+def _step(route):
+    """The step a code task is on, or the one where it stopped."""
+    if route['status'] == 'awaiting_owner':
+        return 'decision'
+    if route['stage'] != 'stopped':
+        return 'tests' if route['stage'] == 'checking' else 'edit'
+    last = route['attempts'][-1] if route['attempts'] else {}
+    checks = last.get('checks')
+    for check in checks or []:
+        if check['status'] not in ('passed', 'reviewed'):
+            return 'review' if check['kind'] == 'independent_review' else 'tests'
+    if checks:
+        return 'review'
+    # An edit without a patch failed itself; otherwise the checks never started.
+    edited = last.get('edit_status') == 'review_required' and route.get('error') != 'Editor produced no candidate patch'
+    return 'tests' if edited else 'edit'
+
+
 def _route(fd, jid, now, active_route):
     """Read only bounded receipt fields. Candidate verification stays in worktrees."""
     from .provider_transport import MODEL_NAME, usage
@@ -405,6 +423,7 @@ def _route(fd, jid, now, active_route):
         local = r.get('local_model')
         return {'local_model': local if isinstance(local, str) and MODEL_NAME.fullmatch(local) else None,
                 'agent': 'claude' if r.get('agent') == 'claude' else None,
+                'step': _step(r), 'error': _label(r.get('error'), None),
                 'stage': r['stage'], 'status': status, 'reserved': used, 'limit': limit, 'job_id': current,
                 'seconds_left': int(max(0, deadline-now)) if status == 'running' else None,
                 'tokens': {k: sum(x[k] for x in reports if k in x)

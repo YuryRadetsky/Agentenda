@@ -46,7 +46,7 @@ function go(target,{fromHistory=false}={}){
     if(!fromHistory&&(page!==target||revealTeam||graphRunId()||["#team","#graph","#timeline","#sessions"].includes(location.hash)))history.pushState({page:target},"","#"+target);
     document.title=labels[target]+" — Agentenda";
     page=target;
-    for(const b of document.querySelectorAll(".nav")){const active=b.dataset.page===target||(target==="workflows"&&b.dataset.page==="overview");b.classList.toggle("active",active);if(active)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");}$("#crumb").textContent=labels[target];render();window.scrollTo(0,0);if(target==="agents"&&!registryReport&&!registryLoading)loadDoctor();if(target==="live"){loadLive();loadLifecycle();loadManagedLive();}if(target==="activity")loadHistory();}
+    for(const b of document.querySelectorAll(".nav")){const active=b.dataset.page===target||(target==="workflows"&&b.dataset.page==="overview");b.classList.toggle("active",active);if(active)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");}$("#crumb").textContent=labels[target];render();window.scrollTo(0,0);if(target==="agents"&&!registryReport&&!registryLoading)loadDoctor();if(target==="live"){loadLive();loadLifecycle();}if(target==="live"||target==="overview")loadManagedLive();if(target==="activity")loadHistory();}
 function field(title,input){return put(el("label"),el("span","",title),input);}
 function input(name,value="",placeholder=""){const i=el("input");i.name=name;i.value=value;i.placeholder=placeholder;return i;}
 function choice(name,options,value){const s=el("select");s.name=name;for(const [id,title] of options){const o=el("option","",title);o.value=id;s.append(o);}if(value)s.value=value;return s;}
@@ -81,25 +81,39 @@ function recommendedProvider(projectId){const path=project(projectId)?.path;if(!
 const claudeWorker="claude code";
 // The same sentences describe both cloud agents; only the name differs.
 const named=(text,agent)=>agent==="claude"?text.replaceAll("Codex","Claude Code"):text;
+// Unsent text survives closing the window and redrawing the home screen.
+const startDraft={goal:"",project:"",worker:""};
+let modelsAt=0,modelList;
+function localModels(){
+    if(Date.now()-modelsAt>60000){modelsAt=Date.now();modelList=api("/api/worktrees/local-models",{}).then(r=>r.models).catch(()=>[]);}
+    return modelList;
+}
+function workerSelect(initial){
+    // No name attribute here: the ordinary plan request does not know this field.
+    const option=(name,size)=>new Option(name+DeskI18n.t(" · на этом Mac, без лимита")+(size?" · "+Math.round(size/1e9)+DeskI18n.t(" ГБ"):""),name);
+    const worker=el("select");worker.append(new Option("Codex"+DeskI18n.t(" · лимит Codex"),""),new Option("Claude Code"+DeskI18n.t(" · лимит Claude"),claudeWorker));
+    // A chosen model stays selected even when Ollama is off; the preview then explains why.
+    if(initial.local_model){worker.append(option(initial.local_model));worker.value=initial.local_model;}
+    if(initial.agent==="claude")worker.value=claudeWorker;
+    localModels().then(list=>{for(const m of list)if(m.name!==initial.local_model)worker.append(option(m.name,m.size));});
+    return worker;
+}
+const workerFields=value=>value===claudeWorker?{agent:"claude"}:value?{local_model:value}:{};
 function createPlan(projectId,initial={}){
     if(!data.projects.length){createRun(projectId);return;}
     const selected=projectId||initial.project_id||data.runs.find(r=>r.id===activeRun)?.project_id||data.projects[0].id;
     const p=choice("project_id",data.projects.map(x=>[x.id,x.name]),selected);
-    const goal=el("textarea");goal.name="goal";goal.required=true;goal.maxLength=1200;goal.value=initial.goal||"";goal.placeholder=DeskI18n.t("Например: добавь восстановление подписки и проверь ошибки");
+    const goal=el("textarea");goal.name="goal";goal.required=true;goal.maxLength=1200;goal.value=initial.goal||startDraft.goal;goal.placeholder=DeskI18n.t("Например: добавь восстановление подписки и проверь ошибки");
     const kind=choice("kind",[["auto",DeskI18n.t("Подобрать автоматически")],["development",DeskI18n.t("Разработка")],["debug",DeskI18n.t("Диагностика")],["design",DeskI18n.t("Дизайн")],["research",DeskI18n.t("Исследование")]],initial.kind||"auto");
     const provider=choice("provider",[["codex","Codex"],["either",DeskI18n.t("Любая доступная роль")],["claude","Claude Code"],["manual",DeskI18n.t("Без облачных агентов")]],initial.provider||recommendedProvider(p.value));
     const constraints=el("textarea");constraints.name="constraints";constraints.maxLength=1000;constraints.value=initial.constraints||"";constraints.placeholder=DeskI18n.t("Например: без платных API, не менять архитектуру");
     let customized=!!initial.provider;provider.onchange=()=>{customized=true;};const mode=el("p","sub");
     function updateMode(){if(!customized)provider.value=recommendedProvider(p.value);mode.textContent=project(p.value)?.path?DeskI18n.t("Покажем план, файлы и лимит запросов. Без твоего согласия ничего не запустится."):DeskI18n.t("Можно подготовить план и локальные черновики без облачных моделей.");}
     p.onchange=updateMode;updateMode();
-    // No name attribute: the ordinary plan request does not know this field.
-    const option=(name,size)=>new Option(name+DeskI18n.t(" · на этом Mac")+(size?" · "+Math.round(size/1e9)+DeskI18n.t(" ГБ"):""),name);
-    const worker=el("select");worker.append(new Option("Codex",""),new Option("Claude Code",claudeWorker));if(initial.agent==="claude")worker.value=claudeWorker;
-    const workerField=field(DeskI18n.t("Кто выполнит"),worker);
-    // A chosen model stays selected even when Ollama is off; the preview then explains why.
-    if(initial.local_model){worker.append(option(initial.local_model));worker.value=initial.local_model;}
-    api("/api/worktrees/local-models",{}).then(r=>{for(const m of r.models){if(m.name!==initial.local_model)worker.append(option(m.name,m.size));}}).catch(()=>{});
-    modal(DeskI18n.t("Новая задача"),[field(DeskI18n.t("Проект"),p),field(DeskI18n.t("Что нужно сделать?"),goal),workerField,mode,advancedFields(field(DeskI18n.t("Тип задачи"),kind),field(DeskI18n.t("Предпочитаемый агент"),provider),field(DeskI18n.t("Ограничения (необязательно)"),constraints),btn(DeskI18n.t("Использовать готовый шаблон"),"secondary",()=>{const id=p.value;closeModal();createRun(id);}))],DeskI18n.t("Показать план"),async f=>{
+    const worker=workerSelect(initial),busy=el("p","warn-box",DeskI18n.t("Сейчас идёт другая задача. Текст сохранится, а запустить можно будет после неё."));busy.hidden=true;
+    api("/api/managed-live",{}).then(r=>{busy.hidden=!r.jobs.some(codeRunning);}).catch(()=>{});
+    if(!initial.replaces)goal.oninput=()=>{startDraft.goal=goal.value;const start=$("#start-goal");if(start)start.value=goal.value;};
+    modal(DeskI18n.t("Новая задача"),[busy,field(DeskI18n.t("Проект"),p),field(DeskI18n.t("Что нужно сделать?"),goal),field(DeskI18n.t("Кто выполнит"),worker),mode,advancedFields(field(DeskI18n.t("Тип задачи"),kind),field(DeskI18n.t("Предпочитаемый агент"),provider),field(DeskI18n.t("Ограничения (необязательно)"),constraints),btn(DeskI18n.t("Использовать готовый шаблон"),"secondary",()=>{const id=p.value;closeModal();createRun(id);}))],DeskI18n.t("Показать план"),async f=>{
         const claude=worker.value===claudeWorker,again={...f,provider:customized?f.provider:"",local_model:claude?"":worker.value,agent:claude?"claude":null,replaces:initial.replaces},local=claude?"":worker.value,report=await api("/api/orchestration/preview",f);let reason="";
         const code=project(f.project_id)?.path&&["development","debug"].includes(report.plan.kind);
         if(claude&&!code)throw Error(DeskI18n.t("Claude Code здесь выполняет только задачи с кодом в папке проекта. Выбери Codex или тип «Разработка»."));
@@ -155,14 +169,14 @@ function showStart(plan,request,again){
         btn(DeskI18n.t("Изменить"),"secondary",()=>{closeModal();createPlan(request.project_id,again);})
     ],DeskI18n.t("Согласовать и запустить"),async()=>{
         let r;try{r=await api("/api/worktrees/task-start",{...request,request_id:plan.request_id,expected:plan.fingerprint});}catch(e){throw Error(startReason(e.message));}
-        const replaced=await closeReplaced(again);activeRun=r.run_id;return ()=>{go("live");toast(["starting","running"].includes(r.status)?(local?DeskI18n.t("Локальная модель начала работу. Ход и результат будут здесь."):named(DeskI18n.t("Codex начал работу. Ход и результат будут здесь."),plan.agent)):DeskI18n.t("Задача уже создана. Проверь её состояние."));replaced();};
+        if(!again.replaces)startDraft.goal="";const replaced=await closeReplaced(again);activeRun=r.run_id;return ()=>{go("live");toast(["starting","running"].includes(r.status)?(local?DeskI18n.t("Локальная модель начала работу. Ход и результат будут здесь."):named(DeskI18n.t("Codex начал работу. Ход и результат будут здесь."),plan.agent)):DeskI18n.t("Задача уже создана. Проверь её состояние."));replaced();};
     });
 }
 function showPlan(report,fields,again,reason){
     const p=report.plan,assigned=p.steps.filter(s=>s.assignment.provider!=="manual"),ready=assigned.filter(s=>["registered","catalog_only"].includes(s.assignment.availability)).length;
     const summary=put(el("div","plan-summary"),el("strong","",DeskI18n.t(p.kind_label)+" · "+p.project_name),el("p","task-info",p.goal),el("span","mini",p.steps.length+DeskI18n.t(" этапов · ")+ready+DeskI18n.t(" ролей для подготовки запроса · 2 проверки после результата")));
     const note=p.requested_kind==="auto"?(p.classifier_matches.length===1?DeskI18n.t("Тип задачи подобран по цели."):DeskI18n.t("Предложен универсальный план разработки.")):DeskI18n.t("Тип задачи выбран вручную.");
-    modal(DeskI18n.t("Предлагаемый план работы"),[reason?el("div","warn-box",DeskI18n.t("Запустить одной кнопкой не получится. ")+reason+DeskI18n.t(" Ниже обычный план: его этапы запускаются по отдельности.")):null,summary,el("p","sub",note),planSteps(p.steps),el("div","warn-box",ready<assigned.length||project(p.project_id)?.path&&ready===0?DeskI18n.t("Не все роли готовы к запуску. Этап можно выполнить вручную или подключить подходящего агента. Модель не запускается без твоего согласия."):DeskI18n.t("Ты принимаешь план и будешь согласовывать внешние запуски и результаты. Сейчас создается только задача.")),btn(DeskI18n.t("Изменить параметры"),"secondary",()=>{closeModal();createPlan(fields.project_id,again);})],DeskI18n.t("Принять план и открыть задачу"),async()=>{const r=await api("/api/orchestration/create",{...fields,expected:report.fingerprint});const replaced=await closeReplaced(again);activeRun=r.run_id;return ()=>{go("overview");replaced();};});
+    modal(DeskI18n.t("Предлагаемый план работы"),[reason?el("div","warn-box",DeskI18n.t("Запустить одной кнопкой не получится. ")+reason+DeskI18n.t(" Ниже обычный план: его этапы запускаются по отдельности.")):null,summary,el("p","sub",note),planSteps(p.steps),el("div","warn-box",ready<assigned.length||project(p.project_id)?.path&&ready===0?DeskI18n.t("Не все роли готовы к запуску. Этап можно выполнить вручную или подключить подходящего агента. Модель не запускается без твоего согласия."):DeskI18n.t("Ты принимаешь план и будешь согласовывать внешние запуски и результаты. Сейчас создается только задача.")),btn(DeskI18n.t("Изменить параметры"),"secondary",()=>{closeModal();createPlan(fields.project_id,again);})],DeskI18n.t("Принять план и открыть задачу"),async()=>{const r=await api("/api/orchestration/create",{...fields,expected:report.fingerprint});if(!again.replaces)startDraft.goal="";const replaced=await closeReplaced(again);activeRun=r.run_id;return ()=>{go("overview");replaced();};});
 }
 $("#new-run").onclick=()=>createPlan();
 for(const b of document.querySelectorAll(".nav"))b.onclick=()=>go(b.dataset.page);
@@ -417,6 +431,7 @@ function taskCard(task,run){
     if(task.result)textBox.append(el("div","task-result",task.result+(task.artifact?DeskI18n.t("\nАртефакт: ")+task.artifact:"")));
     return put(el("div","task-card"),el("div","step-num",String(task.spec.stage).padStart(2,"0")),textBox,controls);
 }
+function taskButton(task){const b=btn(task.action,task.state==="active"?"secondary":"primary",task.open);b.dataset.agent="task:"+task.run;b.disabled=!!task.disabled;return b;}
 function overview(){
     const root=put(el("div","workflow-dashboard"),headline(DeskI18n.t("Задачи"),DeskI18n.t("Следующий шаг, исполнитель и результат в одном месте.")));
     const adaptiveLink=el("a","run-graph-link",DeskI18n.t("Адаптивный маршрут"));adaptiveLink.href="/adaptive";root.append(adaptiveLink);
@@ -429,11 +444,14 @@ function overview(){
     runChoice.setAttribute("aria-label",DeskI18n.t("Выбрать рабочий процесс"));runChoice.onchange=()=>{activeRun=runChoice.value;render();};
     const awaiting=selected.tasks.filter(t=>t.status==="awaiting_approval"),ready=selected.tasks.filter(t=>t.status==="pending"&&t.ready),running=selected.tasks.filter(t=>t.status==="running"),failed=selected.tasks.filter(t=>["failed","cancelled"].includes(t.status));
     const blocked=selected.tasks.filter(t=>t.status==="pending"&&!t.ready),done=selected.tasks.filter(t=>["done","skipped"].includes(t.status));
-    root.append(put(el("div","card selected-run"),put(el("div","run-header"),put(el("div"),el("span","small-label",DeskI18n.t("ТЕКУЩИЙ ПРОЦЕСС")),el("h2","",selected.title),el("span","sub",project(selected.project_id)?.name||DeskI18n.t("Проект"))),runChoice,btn(DeskI18n.t("＋ Новый"),"secondary",()=>createPlan())),put(el("div","run-progress-line"),el("strong","",selected.complete+" / "+selected.total+DeskI18n.t(" этапов")),progress(selected.complete,selected.total)),put(el("div","tags"),pill(ready.length+DeskI18n.t(" готовы"),"green"),pill(awaiting.length+DeskI18n.t(" на согласовании"),"amber"),pill(running.length+DeskI18n.t(" отмечены в работе")),failed.length?pill(failed.length+DeskI18n.t(" требуют решения"),"red"):null)));
+    // The home screen and this page must tell the same story about a running code task.
+    const task=shownTask();taskSignature=flowState(task);
+    root.append(put(el("div","card selected-run"),put(el("div","run-header"),put(el("div"),el("span","small-label",DeskI18n.t("ТЕКУЩИЙ ПРОЦЕСС")),el("h2","",selected.title),el("span","sub",project(selected.project_id)?.name||DeskI18n.t("Проект"))),runChoice,btn(DeskI18n.t("＋ Новый"),"secondary",()=>createPlan())),...(task?[stepList(task.flow),put(el("div","task-actions"),taskButton(task))]:[put(el("div","run-progress-line"),el("strong","",selected.complete+" / "+selected.total+DeskI18n.t(" этапов")),progress(selected.complete,selected.total)),put(el("div","tags"),pill(ready.length+DeskI18n.t(" готовы"),"green"),pill(awaiting.length+DeskI18n.t(" на согласовании"),"amber"),pill(running.length+DeskI18n.t(" отмечены в работе")),failed.length?pill(failed.length+DeskI18n.t(" требуют решения"),"red"):null)])));
     const auto=providerAutoPanel(selected);if(auto)root.append(auto);
     if(selected.orchestration){const plan=fold(DeskI18n.t("План команды · ")+selected.orchestration.kind_label,selected.id+":team-plan");put(plan,el("p","task-info",selected.orchestration.goal),selected.orchestration.constraints?el("p","sub",DeskI18n.t("Ограничения: ")+selected.orchestration.constraints):null,planSteps(selected.tasks.map(t=>t.spec)));root.append(plan);}
     function group(title,tasks,open){
         if(!tasks.length)return;
+        if(task)open=false;
         const container=open?el("div","task-group"):fold(title+" ("+tasks.length+")",selected.id+":"+title,false);
         if(open)container.append(section(title,pill(String(tasks.length))));
         const list=el("div","task-list");tasks.forEach(t=>list.append(taskCard(t,selected)));container.append(list);root.append(container);
@@ -798,8 +816,23 @@ function managedLivePanel(){
     const terminal=selected.filter(j=>!managedActive.has(j.status)&&!managedAttention.has(j.status)&&j.status!=="prepared");if(terminal.length){const group=put(el("div","managed-live-group"),el("h3","small-label",DeskI18n.t("Последние завершенные")));for(const j of terminal.slice(0,20))group.append(managedJobRow(j));root.append(group);}
     if(r.truncated)root.append(el("p","mini",DeskI18n.t("Показана ограниченная сводка; остальные результаты доступны в истории.")));return root;
 }
-function paintManaged(){if(page==="live"&&(location.hash==="#graph"||$(".home-board"))){if(!$("#modal").open)render();return;}const panel=$("#managed-live-panel");if(panel&&page==="live")replaceView(panel,managedLivePanel());}
-async function loadManagedLive(){if(managedLoading||page!=="live"||$("#modal").open)return;managedLoading=true;try{const next=await api("/api/managed-live",{}),sig=JSON.stringify({...next,observed_at:null}),changed=sig!==managedSignature||!!managedError;managedReading=next;managedSignature=sig;managedError="";updateLiveBadge();if(changed)paintManaged();}catch(e){managedError=e.message;updateLiveBadge();paintManaged();}finally{managedLoading=false;}}
+let taskSignature="";
+const shownTask=()=>homeTasks().find(x=>x.flow&&x.run===activeRun);
+const flowState=task=>task?JSON.stringify([task.flow.steps,task.flow.note,task.action]):"";
+function paintManaged(){
+    if($("#modal").open)return;
+    if(page==="overview"){
+        // A full redraw closes open menus, so a passing minute only updates its own line.
+        const task=shownTask(),line=$(".selected-run .task-flow .mini");
+        if(flowState(task)!==taskSignature)render();else if(task&&line)line.textContent=task.flow.usage;
+        return;
+    }
+    if(page==="live"&&(location.hash==="#graph"||$(".home-board"))){
+        if(document.activeElement?.matches(".home-start textarea,.home-start select"))managedSignature="";else render();
+        return;
+    }
+    const panel=$("#managed-live-panel");if(panel&&page==="live")replaceView(panel,managedLivePanel());}
+async function loadManagedLive(){if(managedLoading||!["live","overview"].includes(page)||$("#modal").open)return;managedLoading=true;try{const next=await api("/api/managed-live",{}),sig=JSON.stringify({...next,observed_at:null}),changed=sig!==managedSignature||!!managedError;managedReading=next;managedSignature=sig;managedError="";updateLiveBadge();if(changed)paintManaged();}catch(e){managedError=e.message;updateLiveBadge();paintManaged();}finally{managedLoading=false;}}
 const symbolPaths={
     projects:["M4 7.5c0-1.1.9-2 2-2h4l2 2h6c1.1 0 2 .9 2 2v7c0 1.1-.9 2-2 2H6c-1.1 0-2-.9-2-2z"],
     session:["M4 12h4l2.5-5 3 10 2.5-5H20","M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"],
@@ -1093,7 +1126,6 @@ function monitorSetup(){
             el("p","",DeskI18n.t("Следи за активными сессиями и запросами агентов в одном окне. Данные собираются на этом Mac.")),
             btn(DeskI18n.t("Выбрать источники"),"primary",open)),orbitArt());
 }
-let homeFilter="";
 // A code task keeps one row while its route runs and until the owner decides.
 const routeOf=(job,jobs)=>jobs.find(x=>x.route?.job_id===job.id)?.route;
 const runOpen=job=>!!data?.runs.find(r=>r.id===job.run_id)?.tasks.some(t=>["pending","running","awaiting_approval"].includes(t.status));
@@ -1123,6 +1155,31 @@ function latestAttempt(attempts,records){
     // A released first copy keeps its route, but the repaired copy holds the result.
     const priority=j=>j.route&&j.status!=="released"?3:managedActive.has(j.status)?2:j.status==="awaiting_approval"?1:j.status==="released"?-1:0;
     return attempts.filter(j=>!parents.has(j.id)).sort((a,b)=>priority(b)-priority(a)||String(records.get(b.id)?.created_at||"").localeCompare(records.get(a.id)?.created_at||""))[0];
+}
+const codeRunning=j=>j.kind==="worktree"&&(managedActive.has(j.status)||routeState(j,j.route,true)==="active");
+const stepNames=[DeskI18n.t("Правка"),DeskI18n.t("Тесты"),DeskI18n.t("Ревью"),DeskI18n.t("Решение")];
+// Steps, their explanation and the budget of one code task, from its route and copies.
+function taskFlow(route,state,jobs){
+    const job=jobs.find(j=>j.id===route.job_id),reviewing=route.step==="tests"&&route.stage==="checking"&&job?.review?.length;
+    const at=["edit","tests","review","decision"].indexOf(reviewing?"review":route.step);
+    // Once an application has started, nobody can promise that the project is untouched.
+    const untouched=jobs.every(j=>!j.adoption_status||j.adoption_status==="not_started");
+    const spent=(route.error||"").includes("Quality check did not pass")&&({tests:DeskI18n.t("Тесты не прошли или не завершились. Повторной правки не будет."),review:DeskI18n.t("Ревью не завершилось. Повторного запроса не будет.")})[route.step];
+    const note=state==="failed"?(spent||resultReason(route.error||(route.status==="interrupted_unknown"?"Route deadline exceeded":""),route.local_model,route.agent))+(untouched?DeskI18n.t(" Проект не изменён."):"")
+        :state==="attention"?(job?.status==="applied"?DeskI18n.t("Изменения уже в проекте. Осталось закрыть задачу."):DeskI18n.t("Тесты пройдены. Прочти замечания ревьюера перед принятием."))
+        :route.status==="cancelling"?DeskI18n.t("Останавливается"):reviewing?DeskI18n.t("Отдельный запрос проверяет изменения.")
+        :route.local_model&&localSteps[route.stage]||named(routeSteps[route.stage]||DeskI18n.t("Готовится / в очереди"),route.agent);
+    return {note,steps:stepNames.map((name,i)=>[name,i<at?"ok":i>at?"":state==="failed"?"bad":"now"]),
+        usage:DeskI18n.t("Использовано запросов: ")+route.reserved+DeskI18n.t(" из доступных ")+route.limit+(state==="active"&&route.seconds_left?DeskI18n.t(" · остановится сама, если не успеет за ")+Math.ceil(route.seconds_left/60)+DeskI18n.t(" мин."):"")};
+}
+function stepList(flow){
+    const list=el("ol","task-steps");list.setAttribute("aria-label",DeskI18n.t("Шаги задачи"));
+    for(const [name,mark] of flow.steps){
+        const item=el("li",mark,({ok:"✓ ",bad:"✕ "}[mark]||"")+name);
+        if(mark==="now"||mark==="bad")item.setAttribute("aria-current","step");
+        list.append(item);
+    }
+    return put(el("div","task-flow"),list,el("p","",flow.note),el("p","mini",flow.usage));
 }
 function homeTasks(){
     const jobs=managedReading?.jobs||[];
@@ -1163,9 +1220,9 @@ function homeTasks(){
         const graph=j.run_id&&attempts.length>1?"#graph?run="+j.run_id:null;
         const route=routeOf(j,attempts),routed=routeState(j,route,runOpen(j)),id=attempts.find(a=>a.route===route)?.id;
         if(routed&&run){
-            const step=routed==="active"?(route.status==="cancelling"?DeskI18n.t("Останавливается"):route.local_model&&localSteps[route.stage]||routeSteps[route.stage]&&named(routeSteps[route.stage],route.agent)||DeskI18n.t("Готовится / в очереди")):routed==="attention"?DeskI18n.t("Готово к приёмке"):route.status==="cancelled"?DeskI18n.t("Остановлено тобой"):route.status==="interrupted_unknown"?DeskI18n.t("Работа прервалась"):route.local_model?DeskI18n.t("Модель не довела задачу до конца"):named(DeskI18n.t("Codex не довёл задачу до конца"),route.agent);
-            items.push({key,title:run.title,meta:j.project_name+" · "+(route.local_model||named("Codex",route.agent)),state:routed,graph,attempts:attempts.length,stale:!!managedError,
-                details:[step,DeskI18n.t("запросов ")+route.reserved+"/"+route.limit,route.seconds_left?DeskI18n.t("осталось до ")+Math.ceil(route.seconds_left/60)+DeskI18n.t(" мин"):""],
+            const flow=taskFlow(route,routed,attempts);
+            items.push({key,run:run.id,title:run.title,meta:j.project_name+" · "+(route.local_model||named("Codex",route.agent)),state:routed,flow,graph,attempts:attempts.length,at:run.created_at,stale:!!managedError,
+                details:[flow.note,flow.usage],
                 action:routed==="active"?DeskI18n.t("Остановить"):routed==="attention"?DeskI18n.t("Проверить и принять"):DeskI18n.t("Что случилось"),
                 open:()=>routed==="active"?stopTask(id):openResult(id,run).catch(e=>toast(resultReason(e.message),true)),disabled:route.status==="cancelling"});
             continue;
@@ -1201,14 +1258,15 @@ function homeTasks(){
         const signal=s.evidence_at||s.status_updated_at||s.updated_at;
         if(signal)details.push(timeLabel(signal));
         const title=s.title==="Codex thread"?DeskI18n.t("Сессия Codex"):s.title;
-        const meta=[p.name,s.provider,DeskI18n.t("Внешняя сессия"),s.model!=="unknown"&&s.model].filter(Boolean).join(" · ");
+        const meta=[p.name,s.provider,s.model!=="unknown"&&s.model].filter(Boolean).join(" · ");
         const open=()=>s.agents.length?openOrbit(s):mainAgent(s);
-        items.push({key:s.session_id,title,meta,details,state,open,action:s.agents.length?DeskI18n.t("Открыть команду"):DeskI18n.t("Открыть"),at:signal,stale:!!liveError});
+        items.push({key:s.session_id,title,meta,details,state,outside:true,check:isLiveCheck(s),open,action:s.agents.length?DeskI18n.t("Открыть команду"):DeskI18n.t("Открыть"),at:signal,stale:!!liveError});
     }
     return items.sort((a,b)=>String(b.at||"").localeCompare(String(a.at||"")));
 }
-const localSteps={editing:DeskI18n.t("Модель меняет код"),repairing:DeskI18n.t("Модель дорабатывает код")};
-const routeSteps={editing:DeskI18n.t("Codex меняет код"),repairing:DeskI18n.t("Codex дорабатывает код"),preparing_repair:DeskI18n.t("Готовится доработка"),checking:DeskI18n.t("Идут тесты и ревью")};
+const localSteps={editing:DeskI18n.t("Модель меняет код в отдельной копии.")};
+const secondTry=DeskI18n.t("Тесты не прошли. Идёт вторая, последняя попытка правки.");
+const routeSteps={editing:DeskI18n.t("Codex меняет код в отдельной копии."),repairing:secondTry,preparing_repair:secondTry,checking:DeskI18n.t("Идут тесты на этом Mac.")};
 const resultReasons=[
     ["source_commit_changed",DeskI18n.t("После запуска в проекте появился новый коммит. Результат сделан для прежней версии.")],
     ["source_checkout_dirty",DeskI18n.t("В проекте есть незакоммиченные изменения. Закоммить или убери их, затем проверь снова.")],
@@ -1270,22 +1328,47 @@ async function openResult(id,run){
         put(el("div","task-actions"),btn(DeskI18n.t("Закрыть задачу"),"secondary",()=>{closeModal();modal(DeskI18n.t("Закрыть задачу?"),[el("p","sub",DeskI18n.t("Проект не изменится, задача закроется. Копия и история сохранятся."))],DeskI18n.t("Закрыть задачу"),close(DeskI18n.t("Задача закрыта.")));}),details)],
         DeskI18n.t("Уточнить задачу"),async()=>()=>{quiet();again();});
 }
-function homeRow(item){
-    const row=el("div","home-row");
+// A session that needs the owner goes up; other outside sessions stay in their own block.
+const homeGroup=item=>item.outside&&item.state!=="done"&&(item.state!=="attention"||item.check)?"outside":item.state==="recorded"?"active":item.state;
+function homeRow(item,full=false){
+    const row=el("div","home-row"),flow=full&&item.flow;
     row.dataset.state=item.state;
     const icon=el("span","home-icon",({failed:"!",attention:"◆",active:"●",recorded:"◷",done:"✓"})[item.state]);
     icon.setAttribute("aria-hidden","true");
-    const detail=el("div","home-detail",item.details.filter(Boolean).join(" · "));
+    const detail=el("div","home-detail",flow?"":item.details.filter(Boolean).join(" · "));
     if(item.graph){
         const link=el("a","home-history",DeskI18n.t("История попыток")+" ("+item.attempts+")");
         link.href=item.graph;
         link.dataset.agent="history:"+item.key;
-        detail.append(" · ",link);
+        detail.append(flow?"":" · ",link);
     }
     const action=btn(item.action,"home-action",item.open);
     action.dataset.agent="home:"+item.key;action.disabled=!!item.disabled;
     action.setAttribute("aria-label",item.action+" · "+item.title+" · "+item.meta);
-    return put(row,icon,put(el("div","home-info"),el("strong","",item.title),el("div","home-meta",item.meta),detail),action);
+    return put(row,icon,put(el("div","home-info"),el("strong","",item.title),el("div","home-meta",item.meta),flow&&!item.graph?null:detail),action,flow?stepList(flow):null);
+}
+function monitorOff(){
+    return put(el("div","home-line"),el("span","",DeskI18n.t("Сессии вне Agentenda не показываются")),btn(DeskI18n.t("Включить"),"home-action",()=>{
+        go("settings");const panel=$("#monitor-settings");panel.scrollIntoView({block:"center"});panel.querySelector("input").focus({preventScroll:true});
+    }));
+}
+function homeStart(){
+    const box=el("section","home-start");
+    if(!data.projects.length)return put(box,el("strong","",DeskI18n.t("Добавь проект, чтобы поручить первую задачу.")),btn(DeskI18n.t("Добавить проект"),"primary",()=>go("projects")));
+    const goal=el("textarea");goal.id="start-goal";goal.dataset.agent="start-goal";goal.maxLength=1200;goal.rows=3;goal.value=startDraft.goal;goal.placeholder=DeskI18n.t("Например: добавь восстановление подписки и проверь ошибки");
+    const label=el("label","",DeskI18n.t("Что нужно сделать?"));label.htmlFor=goal.id;
+    const error=el("p","home-error");error.id="start-error";error.setAttribute("aria-live","polite");goal.setAttribute("aria-describedby",error.id);
+    goal.oninput=()=>{startDraft.goal=goal.value;error.textContent="";};
+    const p=choice("start_project",data.projects.map(x=>[x.id,x.name]),project(startDraft.project)?startDraft.project:data.projects[0].id);
+    p.setAttribute("aria-label",DeskI18n.t("Проект"));p.onchange=()=>{startDraft.project=p.value;};
+    const worker=workerSelect(workerFields(startDraft.worker));
+    worker.name="start_worker";worker.setAttribute("aria-label",DeskI18n.t("Кто выполнит"));worker.onchange=()=>{startDraft.worker=worker.value;};
+    // The ordinary window does the work, so its checks and errors stay in one place.
+    const plan=btn(DeskI18n.t("Показать план"),"primary",()=>{
+        if(!goal.value.trim()){error.textContent=DeskI18n.t("Напиши, что нужно сделать.");goal.focus();return;}
+        createPlan(p.value,{goal:goal.value,...workerFields(worker.value)});$("#modal-form").requestSubmit();
+    });
+    return put(box,label,goal,error,put(el("div","home-start-row"),p,worker,plan),el("p","mini",DeskI18n.t("Без твоего согласия ничего не запустится.")));
 }
 function live(){
     if(location.hash==="#graph"||revealTeam||location.hash==="#sessions")return sessionDashboard();
@@ -1296,37 +1379,27 @@ function live(){
     const items=homeTasks();
     if(liveError||managedError)for(const item of items)if(item.stale)item.details.unshift(DeskI18n.t("Снимок устарел"));
     const groups=[
-        ["failed",DeskI18n.t("Остановлено")],
         ["attention",DeskI18n.t("Нужно твоё решение")],
+        ["failed",DeskI18n.t("Остановлено")],
         ["active",DeskI18n.t("В работе")],
-        ["recorded",DeskI18n.t("По записи")],
+        ["outside",DeskI18n.t("Запущено вне Agentenda")],
         ["done",DeskI18n.t("Завершено")]
     ];
-    const counts=el("div","home-counts");
-    root.append(counts);
     if(liveError||managedError)root.append(el("p","warn-box",DeskI18n.t("Снимок устарел")));
     if(managedReading?.truncated||liveReport?.limited)root.append(el("p","mini",DeskI18n.t("Список может быть неполным")));
     if(!liveReport||!managedReading)root.append(el("p","mini",DeskI18n.t("Загрузка задач…")));
+    else if(!items.some(x=>!x.outside&&x.state!=="done"))root.append(homeStart());
+    let main=true;   // one bright button on the screen
     for(const [state,label] of groups){
-        const rows=items.filter(x=>x.state===state);
-        const filter=btn("","",()=>{homeFilter=homeFilter===state?"":state;render();});
-        filter.dataset.state=filter.dataset.scope=state;
-        filter.setAttribute("aria-pressed",String(homeFilter===state));
-        filter.append(el("strong","",liveError||managedError?"—":String(rows.length)),el("span","",label));
-        counts.append(filter);
-        if(!rows.length||homeFilter&&homeFilter!==state)continue;
-        const section=el("section","home-group");
+        if(state==="outside"&&liveReport&&!liveReport.claude_enabled&&!liveReport.codex_enabled)root.append(monitorOff());
+        const rows=items.filter(x=>homeGroup(x)===state).sort((a,b)=>!!b.flow-!!a.flow);
+        if(!rows.length)continue;
+        const section=el("section","home-group"),list=rows.map((item,i)=>homeRow(item,!i&&(main||state!=="failed")));
         section.dataset.state=state;
-        section.append(el("h2","",label),...rows.map(homeRow));
-        if(state==="done"&&!homeFilter){
-            section.querySelector("h2").remove();
-            root.append(put(fold(label+" · "+rows.length,"home-done"),section));
-        }
-        else root.append(section);
+        if(main&&rows[0].flow&&["attention","failed"].includes(state)){list[0].querySelector(".home-action").classList.add("home-main");main=false;}
+        if(state==="done")root.append(put(fold(label+" · "+rows.length,"home-done"),put(section,...list)));
+        else root.append(put(section,el("h2","",label),...list));
     }
-    if(!items.some(x=>!homeFilter||x.state===homeFilter)&&liveReport&&managedReading)
-        root.append(el("div","home-empty",DeskI18n.t("Нет задач с выбранным статусом.")));
-    if(liveReport&&!liveReport.claude_enabled&&!liveReport.codex_enabled)root.append(monitorSetup());
     if(liveReport)clock.textContent=DeskI18n.t("Обновлено в ")+currentTime(liveReport.checked_at);
     return root;
 }
