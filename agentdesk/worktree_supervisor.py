@@ -11,10 +11,16 @@ from .provider_transport import MAX_TRACE
 
 
 def marker(path,reason):
+    # Readers must see no report or a complete one; the first reason stays.
+    temp=path.with_name(f'.{path.name}.{os.getpid()}')
     try:
-        with path.open('x') as out:
+        with temp.open('x') as out:
             json.dump({'reason':reason,'at':time.time(),'termination_requested':True},out);out.flush();os.fsync(out.fileno())
+        os.link(temp,path)
     except OSError:pass
+    finally:
+        try:temp.unlink(missing_ok=True)
+        except OSError:pass
 
 
 def main(argv=None):
