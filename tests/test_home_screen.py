@@ -221,6 +221,15 @@ class HomeScreenTests(unittest.TestCase):
             ]))""")
         self.assertEqual(decisions, [True, False, False, False, False])
 
+    def test_a_started_task_reloads_the_task_list_so_it_shows_its_own_name(self):
+        calls = self.node('const DeskI18n={t:x=>x};' + section('function launchReady(', 'function launchLimits(') + """
+            const calls=[],render=()=>{},toast=()=>{},named=x=>x,startDraft={};let activeRun=null;
+            const api=async path=>{calls.push(path);return {run_id:"r",status:"running"};},closeReplaced=async()=>()=>{};
+            const go=page=>calls.push(page),refresh=async()=>calls.push("refresh"),loadManagedLive=()=>{};
+            let launchState={plan:{request_id:"id",fingerprint:"f",manifest:{}},request:{},again:{}};
+            confirmLaunch(launchState).then(()=>console.log(JSON.stringify(calls)));""")
+        self.assertEqual(calls, ['/api/worktrees/task-start', 'live', 'refresh'])
+
     def test_review_groups_diffs_by_file_and_counts_only_hunk_lines(self):
         diff = ("diff --git a/main.py b/main.py\n--- a/main.py\n+++ b/main.py\n"
                 "@@ -10,2 +10,3 @@\n-old\n+new\n+extra\n context\n"

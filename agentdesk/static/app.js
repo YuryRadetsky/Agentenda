@@ -192,6 +192,7 @@ async function confirmLaunch(state){
         const replaced=await closeReplaced(again);activeRun=r.run_id;
         if(launchState===state)go("live");
         else loadManagedLive();
+        refresh().catch(()=>{});   // the new task shows its own name at once
         toast(["starting","running"].includes(r.status)?(plan.local_model?DeskI18n.t("Локальная модель начала работу. Ход и результат будут здесь."):
             named(DeskI18n.t("Codex начал работу. Ход и результат будут здесь."),plan.agent)):DeskI18n.t("Задача уже создана. Проверь её состояние."));
         replaced();
