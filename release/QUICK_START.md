@@ -4,7 +4,7 @@
 
 1. Install Python 3.11 or newer if it is not already available.
 2. Extract the entire release ZIP, then double-click **Install Agentenda.command**. It installs the bundled wheel locally, without downloading Python packages, asking for sudo, or changing provider credentials. If Finder does not allow an unsigned downloaded script, trust only an archive you obtained from the author; you can inspect the script and run `bash "Install Agentenda.command"` from its extracted folder.
-3. Open **Start Agentenda.command** at the path printed by the installer (`~/Library/Application Support/Agentenda/Start Agentenda.command`). Your browser opens to localhost. Keep its Terminal window open; Ctrl+C stops the server.
+3. Open **Start Agentenda.command** at the path printed by the installer (`~/Library/Application Support/Agentenda/Start Agentenda.command`). Your browser opens to localhost with a private session key. To open Agentenda in another browser, use the full link printed in Terminal. Keep its Terminal window open; Ctrl+C stops the server.
 4. Select a project or a folder of projects. In Finder, select the folder and press Option+Command+C to copy its path; paste the path into Agentenda. You can also skip setup, create a virtual task, and explore before connecting anything.
 5. Optionally connect Claude Code or Codex after installing and authorizing the corresponding CLI. The app does not download providers or use your allowance during setup. Real requests still need your approval. Git is required for isolated repository execution; it is not required for the manual workspace.
 

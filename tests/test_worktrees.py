@@ -62,7 +62,7 @@ class WorktreeTests(unittest.TestCase):
             h={'Origin':base,'Content-Type':'application/json','X-AgentDesk-Token':app.token if auth else 'invalid'}
             with urllib.request.urlopen(urllib.request.Request(base+'/api/worktrees/'+action,json.dumps(body).encode(),headers=h),timeout=10) as result:return json.load(result)
         try:
-            with urllib.request.urlopen(base+'/worktrees') as r:self.assertIn(b'agentdesk-token',r.read())
+            with urllib.request.urlopen(base+'/worktrees') as r:self.assertIn(b'/session.js',r.read())
             with self.assertRaises(urllib.error.HTTPError) as err:post('projects',{},False)
             self.assertEqual(err.exception.code,403);self.assertEqual(post('projects',{})['projects'][0]['id'],pid)
             with self.assertRaises(urllib.error.HTTPError):post('preview',{'project_id':'invalid'})
@@ -117,12 +117,104 @@ class WorktreeTests(unittest.TestCase):
         from agentdesk.worktree_runner import save_state,recover
         from agentdesk.worktrees import load
         p=preview(str(self.source));j=prepare(str(self.source),p['fingerprint'],self.storage);_,folder,_=load(self.storage,j['id'])
-        save_state(folder,{'status':'running','started_at':time.time()-30,'heartbeat':time.time()-30,'supervisor_pgid':99999});self.assertEqual(status(self.storage,j['id'])['status'],'interrupted_unknown');self.assertRaises(ValueError,recover,self.storage,j['id'])
+        save_state(folder,{'status':'running','started_at':time.time()-30,'heartbeat':time.time()-30,'supervisor_pgid':99999})
+        with patch('agentdesk.worktree_runner.os.killpg',return_value=None):self.assertEqual(status(self.storage,j['id'])['status'],'interrupted_unknown');self.assertRaises(ValueError,recover,self.storage,j['id'])
         (folder/'supervisor.json').write_text(json.dumps({'reason':'controller_lost','termination_requested':True}));
         with patch('agentdesk.worktree_runner.os.killpg',return_value=None):self.assertEqual(status(self.storage,j['id'])['status'],'interrupted_unknown')
         with patch('agentdesk.worktree_runner.os.killpg',side_effect=ProcessLookupError):
             self.assertEqual(status(self.storage,j['id'])['status'],'interrupted');self.assertEqual(recover(self.storage,j['id'])['status'],'interrupted')
         self.assertIn('recovered_at',status(self.storage,j['id']))
+
+    def lost_run(self,state=None,claim_age=None):
+        from agentdesk.worktree_runner import save_state
+        from agentdesk.worktrees import load
+        p=preview(str(self.source));j=prepare(str(self.source),p['fingerprint'],self.storage);_,folder,_=load(self.storage,j['id'])
+        if state:save_state(folder,state)
+        if claim_age is not None:
+            claim=folder/'execution.claim';claim.touch(0o600);old=claim.stat().st_mtime-claim_age;os.utime(claim,(old,old))
+        return j['id']
+
+    def test_power_loss_without_watchdog_marker_is_recoverable(self):
+        import time
+        from unittest.mock import patch
+        from agentdesk.worktree_runner import recover
+        old=time.time()-30;run={'status':'running','started_at':old,'heartbeat':old,'supervisor_pgid':99999}
+        jid=self.lost_run(run)
+        with patch('agentdesk.worktree_runner.os.killpg',side_effect=ProcessLookupError):self.assertEqual(recover(self.storage,jid)['status'],'interrupted')
+        # After a restart an unrelated process may reuse the recorded group ID.
+        rebooted=self.lost_run(run|{'boot_session':'before'});same=self.lost_run(run|{'boot_session':'now'});unknown=self.lost_run(run)
+        with patch('agentdesk.worktree_runner.os.killpg',return_value=None),patch('agentdesk.worktree_runner.boot_session',return_value='now'):
+            self.assertEqual(status(self.storage,rebooted)['status'],'interrupted')
+            self.assertEqual(status(self.storage,same)['status'],'interrupted_unknown')
+            self.assertEqual(status(self.storage,unknown)['status'],'interrupted_unknown')
+        with patch('agentdesk.worktree_runner.os.killpg',return_value=None),patch('agentdesk.worktree_runner.boot_session',return_value=None):
+            self.assertEqual(status(self.storage,rebooted)['status'],'interrupted_unknown')
+
+    def test_crash_before_process_id_was_saved_is_recoverable_after_every_deadline(self):
+        import time
+        from agentdesk.worktree_runner import recover,LOST_AFTER
+        stale=lambda age:{'status':'running','started_at':time.time()-age,'heartbeat':time.time()-age}
+        self.assertEqual(status(self.storage,self.lost_run(stale(60)))['status'],'interrupted_unknown')
+        self.assertEqual(recover(self.storage,self.lost_run(stale(LOST_AFTER+1)))['status'],'interrupted')
+        self.assertEqual(status(self.storage,self.lost_run(claim_age=60))['status'],'initializing')
+        jid=self.lost_run(claim_age=LOST_AFTER+1);self.assertEqual(status(self.storage,jid)['status'],'interrupted')
+        self.assertEqual(recover(self.storage,jid)['status'],'interrupted');self.assertIn('recovered_at',status(self.storage,jid))
+
+    def test_owner_can_free_a_task_left_running_by_a_server_crash(self):
+        import time
+        from unittest.mock import patch
+        from agentdesk.store import Store
+        from agentdesk.worktree_web import WorktreeWeb
+        from agentdesk.worktree_bindings import row,active_for
+        from agentdesk.workspace import add_single
+        from agentdesk.worktrees import digest
+        store=Store(self.root/'crash.sqlite');pid=add_single(store,str(self.source))['project_id'];task=self.bound_task(store,pid)
+        web=WorktreeWeb(store,self.storage,lambda p:{})
+        old=time.time()-30;finished={'started_at':old,'heartbeat':old}
+        for state,expected in (({'status':'review_required'},'review_required'),({'status':'failed'},'failed'),(None,'failed'),({'status':'running','supervisor_pgid':99999},'failed')):
+            with self.subTest(state=state):
+                jid=self.lost_run(state and state|finished)
+                with store.connection(True) as conn:conn.execute("INSERT INTO worktree_bindings VALUES (?,?,?,'fixture',?,0,'running',?,?)",(jid,task['id'],task['run_id'],digest({}),*['2020-01-01T00:00:00+00:00']*2))
+                self.assertRaises(ValueError,web.action,'release',{'id':jid})
+                with patch('agentdesk.worktree_runner.os.killpg',side_effect=ProcessLookupError),patch('agentdesk.worktree_bindings.context',return_value={}):
+                    self.assertTrue(web.action('status',{'id':jid})['recoverable']);web.action('recover',{'id':jid})
+                    self.assertFalse(web.action('status',{'id':jid})['recoverable'])
+                self.assertEqual(row(store,jid)['status'],expected);web.action('release',{'id':jid})
+                with store.connection() as conn:self.assertFalse(active_for(conn,task['id']))
+        jid=self.lost_run({'status':'running','supervisor_pgid':99999}|finished)
+        with store.connection(True) as conn:conn.execute("INSERT INTO worktree_bindings VALUES (?,?,?,'fixture',?,0,'running',?,?)",(jid,task['id'],task['run_id'],digest({}),*['2020-01-01T00:00:00+00:00']*2))
+        with patch('agentdesk.worktree_runner.os.killpg',return_value=None):
+            self.assertFalse(web.action('status',{'id':jid})['recoverable']);self.assertRaises(ValueError,web.action,'recover',{'id':jid})
+        self.assertEqual(row(store,jid)['status'],'running')
+
+    def test_fresh_launch_and_abandoned_preparation(self):
+        from agentdesk.store import Store,now
+        from agentdesk.worktree_web import WorktreeWeb
+        from agentdesk.worktree_bindings import row
+        from agentdesk.workspace import add_single
+        store=Store(self.root/'fresh.sqlite');pid=add_single(store,str(self.source))['project_id'];task=self.bound_task(store,pid);web=WorktreeWeb(store,self.storage,lambda p:{})
+        def bind(jid,state,stamp):
+            with store.connection(True) as conn:conn.execute("INSERT INTO worktree_bindings VALUES (?,?,?,'fixture','digest',0,?,?,?)",(jid,task['id'],task['run_id'],state,stamp,stamp))
+        # Another server may have reserved the task moments ago and not launched yet.
+        jid=self.lost_run();bind(jid,'running',now());self.assertFalse(web.action('status',{'id':jid})['recoverable']);self.assertRaises(ValueError,web.action,'recover',{'id':jid})
+        with store.connection(True) as conn:conn.execute("DELETE FROM worktree_bindings")
+        # A crash while copying leaves no job to open; the next preview must free the task.
+        for jid,stamp,expected in (('a'*32,now(),'preparing'),('b'*32,'2020-01-01T00:00:00+00:00','failed')):
+            bind(jid,'preparing',stamp)
+            try:web.action('task-preview',{'task_id':task['id'],'role':'missing'})
+            except ValueError:pass
+            self.assertEqual(row(store,jid)['status'],expected)
+            with store.connection(True) as conn:conn.execute("DELETE FROM worktree_bindings")
+
+    def bound_task(self,store,pid):
+        from agentdesk.orchestration import preview as team,create
+        fields=dict(project_id=pid,goal='Synthetic',kind='design',provider='manual',constraints='')
+        run=create(store,team(store,**fields)['fingerprint'],**fields)['run_id']
+        with store.connection() as conn:return dict(conn.execute('SELECT id,run_id FROM tasks WHERE run_id=? LIMIT 1',(run,)).fetchone())
+
+    def test_running_process_records_the_boot_session(self):
+        from agentdesk.worktree_runner import boot_session
+        if sys.platform=='darwin':self.assertRegex(boot_session(),r'\A[0-9A-Fa-f-]{36}\Z')
 
     def test_independent_reviewer_exact_diff_separate_session_and_no_retry(self):
         from agentdesk import worktree_reviewer as reviewer

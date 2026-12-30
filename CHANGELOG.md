@@ -7,6 +7,8 @@
 - Run offline tests on a clean copy of the base plus the reviewed patch, so ignored workspace files cannot affect the evidence. The copy has no Git metadata.
 - Stop background processes left in the process group before inspecting changes or recording evidence.
 - Keep a paid answer and its reported usage while another local writer holds the database; a busy database no longer stops an approved route.
+- Let the owner free a task after a power loss, restart or server crash once its process has provably exited. Partial changes are kept and nothing is retried.
+- Stop serving the session token in web pages, where any local account could read it. Open the link printed at startup; the plain address no longer grants access.
 
 ## 0.1.0-alpha.31 — P0 reliability developer preview
 

@@ -48,6 +48,14 @@ class WorktreeWeb:
                 result.append({'binding_status':bound['status'] if bound else None,'adoption_status':adoption['status'],'id':p.name,'repository':rec['plan']['manifest']['repository'],'commit':rec['plan']['manifest']['commit'],'status':s['status'],'workspace':rec['workspace']})
             except (ValueError,OSError):continue
         return result
+    def recoverable(self,jid,state):
+        """The attempt has stopped, but its receipt or task binding was never closed."""
+        if self.active==jid or state['status'] in ('starting','running','initializing','interrupted_unknown'):return False
+        binding=bindings.row(self.store,jid)
+        if state['status']=='interrupted' and 'recovered_at' not in state:return True
+        if not binding or binding['status'] not in ('running','cancelling'):return False
+        # Another server may have reserved the task and not started the process yet.
+        return state['status']!='prepared' or bindings.abandoned(binding['updated_at'])
     def start(self,jid,brief,expected,timeout):
         self.record(jid)
         with self.lock:
@@ -313,10 +321,17 @@ class WorktreeWeb:
                 run=conn.execute('SELECT title,snapshot,workflow_id FROM runs WHERE id=?',(task['run_id'],)).fetchone();goal=json.loads(run['snapshot']).get('orchestration') or {}
                 brief='\n'.join(x for x in (goal.get('goal') or run['title'],spec['title'],spec['deliverable'],('Ограничения: '+goal['constraints']) if goal.get('constraints') else '') if x)[:1600]
                 return {'task_id':task['id'],'run_id':task['run_id'],'title':spec['title'],'deliverable':spec['deliverable'],'brief':brief,'generated':bool(goal) or run['workflow_id']=='general-development','goal':goal.get('goal') or run['title'],'constraints':goal.get('constraints') or '', 'roles':roles,'project':info['project'],'task_epoch':epoch}
-        if action=='task-preview' and set(body)=={'task_id','role'}:return bindings.preview(self.store,body['task_id'],body['role'])
+        if action=='task-preview' and set(body)=={'task_id','role'}:
+            bindings.expire_preparation(self.store,body['task_id']);return bindings.preview(self.store,body['task_id'],body['role'])
         if action=='task-prepare' and set(body)=={'task_id','role','expected'}:return bindings.prepare(self.store,body['task_id'],body['role'],body['expected'],self.storage)
         if action=='recover' and set(body)=={'id'}:
-            jid=body['id'];self.record(jid);result=worktree_runner.recover(self.storage,jid);bindings.finish(self.store,jid,'failed');return result
+            jid=body['id'];self.record(jid)
+            with self.lock:
+                if self.thread and self.thread.is_alive():raise ValueError('Wait until isolated execution and checks finish')
+                result=worktree_runner.status(self.storage,jid)
+                if not self.recoverable(jid,result):raise ValueError('Cannot confirm that the process has stopped')
+                if result['status']=='interrupted':result=worktree_runner.recover(self.storage,jid)
+                bindings.finish(self.store,jid,result['status']);return result
         if action=='release' and set(body)=={'id'}:
             with self.lock:
                 if self.active==body['id'] and self.thread and self.thread.is_alive():raise ValueError('Wait until isolated execution and checks finish')
@@ -332,6 +347,7 @@ class WorktreeWeb:
                 with self.lock:
                     if jid in self.start_errors and result['status']=='prepared':result.update(status='failed_to_start',error=self.start_errors[jid])
                     elif self.active==jid and result['status']=='prepared':result['status']='starting'
+                    result['recoverable']=self.recoverable(jid,result)
                 return result
             if action=='cancel':return worktree_runner.cancel(self.storage,jid)
             if worktree_runner.status(self.storage,jid)['status'] in ('running','initializing','interrupted_unknown'):raise ValueError('Wait for a confirmed terminal state before reviewing changes')

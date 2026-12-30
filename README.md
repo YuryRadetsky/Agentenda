@@ -118,7 +118,7 @@ python3.11 -m agentenda --db "$DEMO_DIR/workspace.sqlite3" demo --name "Example 
 python3.11 -m agentenda --db "$DEMO_DIR/workspace.sqlite3" serve --port 8766
 ```
 
-Open [http://127.0.0.1:8766](http://127.0.0.1:8766). The demo contains fictional tasks. Nothing calls a model or opens a real repository. Stop the server with Ctrl+C. To use the demo again, reuse its database path.
+Open the link printed in the terminal. It contains a private session key, which changes each time the server starts. The demo contains fictional tasks. Nothing calls a model or opens a real repository. Stop the server with Ctrl+C. To use the demo again, reuse its database path.
 
 ### Start your own workspace
 
@@ -126,7 +126,7 @@ Open [http://127.0.0.1:8766](http://127.0.0.1:8766). The demo contains fictional
 python3.11 -m agentenda serve
 ```
 
-Open [http://127.0.0.1:8765](http://127.0.0.1:8765).
+Open the link printed in the terminal, or add `--open` to open it automatically. The address without the key works only in a browser that has already opened the current link.
 
 In the dashboard, add a project folder or explore a virtual task. Select **New task**, enter a goal, and inspect the resulting plan. Use manual handoffs first; connect provider CLIs only when needed. English and Russian are supported.
 

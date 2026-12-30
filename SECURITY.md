@@ -4,7 +4,7 @@ Agentenda is a local, single-user developer preview. It is not a hardened multi-
 
 ## Local defaults
 
-- The HTTP server binds to loopback, checks Host/Origin and a per-server session token for private API access, and serves local assets. Do not expose it through a network tunnel or reverse proxy.
+- The HTTP server binds to loopback, checks Host/Origin and a per-server session token for private API access, and serves local assets. Pages do not contain the token: it is only in the launch link printed in the terminal and changes on every start. Do not share that link. The browser keeps the current token in local storage. Do not expose it through a network tunnel or reverse proxy.
 - Setup, registration, local planning and synthetic demos do not require model calls. Operator-selected import surfaces are bounded; imported instructions and provider outputs are untrusted.
 - SQLite state and backups contain potentially sensitive paths, reports and workflow history. The data is not encrypted at rest. Programs running under the same OS user may be able to access it. Use filesystem protections; never publish local databases or provider configs.
 - Monitoring reads available metadata and optional lifecycle observations. It does not guarantee visibility into all provider processes or authenticate the meaning of an external status.

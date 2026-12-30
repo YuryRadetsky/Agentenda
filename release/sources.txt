@@ -48,6 +48,7 @@ agentdesk/static/i18n.js
 agentdesk/static/index.html
 agentdesk/static/managed.css
 agentdesk/static/navigation.css
+agentdesk/static/session.js
 agentdesk/static/worktrees.css
 agentdesk/static/worktrees.html
 agentdesk/static/worktrees.js

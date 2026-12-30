@@ -677,7 +677,7 @@ window.AgentDeskEnglish=Object.freeze({
   "Не подтверждено": "Unconfirmed",
   "Не пройдено: требуется доработка": "Not passed: requires refinement",
   "Не удалось выполнить действие": "Action could not be performed",
-  "Не удалось загрузить: ": "Upload failed: ",
+  "Не удалось загрузить: ": "Could not load: ",
   "Не удалось запустить": "Launch failed",
   "Не удалось обновить историю. ": "History could not be updated. ",
   "Не удалось обновить статусы: ": "Statuses could not be updated: ",

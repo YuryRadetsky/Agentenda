@@ -31,6 +31,11 @@ class SecurityTests(unittest.TestCase):
         self.reject(403,'/api/state',headers=auth|{'Sec-Fetch-Site':'same-site'})
         self.reject(403,'/api/state',headers=auth|{'Host':'example.invalid'})
         self.assertEqual(self.request('/health').status,200)
+    def test_token_is_never_served_to_other_local_clients(self):
+        for path in ('/','/worktrees','/adaptive','/session.js','/app.js','/worktrees.js','/adaptive.js','/health'):
+            self.assertNotIn(self.server.token.encode(),self.request(path).read(),path)
+        for path in ('/','/worktrees','/adaptive'):self.assertIn(b'src="/session.js"',self.request(path).read(),path)
+        self.assertEqual(self.server.launch_url(),self.base+'/#key='+self.server.token)
     def test_duplicate_and_nonfinite_payloads_rejected(self):
         headers={'Origin':self.base,'X-AgentDesk-Token':self.server.token,'Content-Type':'application/json'}
         for invalid in (b'{"name":"one","name":"two"}',b'{"name":NaN}',b'{"name":Infinity}',b'{"name":-Infinity}',b'['*1100+b']'*1100):self.reject(400,'/api/projects',invalid,headers)

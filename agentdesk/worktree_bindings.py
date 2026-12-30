@@ -1,7 +1,9 @@
 """Transactional task/role binding for an isolated repository execution."""
 from __future__ import annotations
 import json,uuid
+from datetime import datetime,timedelta,timezone
 from . import worktrees
+from .worktree_runner import LOST_AFTER
 from .handoff import CREDENTIAL
 
 SCHEMA="""
@@ -35,6 +37,21 @@ def context(store,conn,task_id,role):
             'role':role,'model':definition['model'],'definition_digest':definition['digest'],
             'instructions':definition['instructions'],'deliverable':spec['deliverable'],'title':spec['title'],
             'project':project['path'],'project_name':project['name'],'dependencies':dependencies}
+
+
+def abandoned(stamp):
+    """Older than any launch or copy step can take, including on another server."""
+    return datetime.fromisoformat(stamp)<datetime.now(timezone.utc)-timedelta(seconds=LOST_AFTER)
+
+
+def expire_preparation(store,task_id):
+    """Free a task whose copy was interrupted; a late prepare() rejects this state."""
+    from .store import now
+    with store.connection(True) as conn:
+        for r in conn.execute("SELECT * FROM worktree_bindings WHERE task_id=? AND status='preparing'",(task_id,)).fetchall():
+            if abandoned(r['updated_at']):
+                conn.execute("UPDATE worktree_bindings SET status='failed',updated_at=? WHERE id=?",(now(),r['id']))
+                store.event(conn,r['run_id'],task_id,'worktree_failed',{'job_id':r['id'],'role':r['role'],'verified':False,'merged':False})
 
 
 def preview(store,task_id,role):

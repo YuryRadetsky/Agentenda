@@ -63,6 +63,28 @@ def stop_child(child):
         child.wait(timeout=5)
 
 
+# No attempt outlives its deadline (at most 600 seconds) by this long.
+LOST_AFTER=900
+
+
+def boot_session():
+    """Identify the current macOS boot; recorded process IDs mean nothing after it."""
+    try:p=subprocess.run(['/usr/sbin/sysctl','-n','kern.bootsessionuuid'],capture_output=True,text=True,timeout=5)
+    except (OSError,subprocess.TimeoutExpired):return None
+    return p.stdout.strip() or None
+
+
+def process_gone(state):
+    """True only when no process of this attempt can still be running."""
+    pgid=state.get('supervisor_pgid')
+    if type(pgid) is not int or pgid<=1:return time.time()-state['started_at']>LOST_AFTER
+    try:os.killpg(pgid,0)
+    except ProcessLookupError:return True
+    except PermissionError:pass
+    recorded=state.get('boot_session');current=boot_session() if recorded else None
+    return current is not None and current!=recorded
+
+
 def save_state(job,state):
     path=job/'execution.json';tmp=job/('state-'+uuid.uuid4().hex+'.tmp')
     with tmp.open('x') as out:
@@ -74,31 +96,23 @@ def status(storage,jid):
     record,job,_=load(storage,jid);path=job/'execution.json'
     state=read_object(path,optional=True)
     if state is None:
-        return {'id':jid,'status':'initializing' if (job/'execution.claim').exists() else 'prepared','merged':False}
+        try:claimed=(job/'execution.claim').stat().st_mtime
+        except FileNotFoundError:return {'id':jid,'status':'prepared','merged':False}
+        if process_gone({'started_at':claimed}):return {'id':jid,'status':'interrupted','merged':False,'error':'Launch was interrupted. No retry.'}
+        return {'id':jid,'status':'initializing','merged':False}
     if state.get('status') not in ('running','review_required','failed','cancelled','needs_attention','interrupted','interrupted_unknown'):raise ValueError('Invalid execution status')
     state['id']=jid
     if state['status']=='running':
         state['cancel_requested']=(job/'cancel.requested').exists()
         if time.time()-state.get('heartbeat',state['started_at'])>15:
             state.update(status='interrupted_unknown',error='Heartbeat is stale; process outcome unknown. No automatic retry.')
-            marker_path=job/'supervisor.json'
-            if marker_path.is_file() and not marker_path.is_symlink() and marker_path.stat().st_size<4096:
-                try:
-                    detail=read_object(marker_path,4096)
-                    if detail.get('reason') in ('controller_lost','deadline','output_limit','supervisor_exit'):
-                        state['watchdog_termination_requested']=True
-                        pgid=state.get('supervisor_pgid')
-                        if type(pgid) is int and pgid>1:
-                            try:os.killpg(pgid,0)
-                            except ProcessLookupError:state.update(status='interrupted',error='Watchdog process group has exited; partial changes retained. No retry.')
-                            except PermissionError:pass
-                except (ValueError,OSError):pass
+            if process_gone(state):state.update(status='interrupted',error='The process has exited; partial changes retained. No retry.')
     return state
 
 
 def recover(storage,jid):
     current=status(storage,jid)
-    if current['status']!='interrupted':raise ValueError('Cannot confirm watchdog process group has stopped')
+    if current['status']!='interrupted':raise ValueError('Cannot confirm that the process has stopped')
     _,job,_=load(storage,jid);current.pop('id',None);current['recovered_at']=time.time();save_state(job,current)
     return current|{'id':jid}
 
@@ -146,7 +160,7 @@ def execute(storage,jid,brief,expected,timeout=300,discovery=discover,stop_event
             stdin.write(m['prompt'].encode());stdin.seek(0)
             supervised=[*isolated_module('agentdesk.worktree_supervisor'),str(os.getpid()),str(timeout),str(job/'supervisor.json'),*m['args']]
             child=subprocess.Popen(supervised,cwd=work,env=environment(),stdin=stdin,stdout=stdout,stderr=stderr,start_new_session=True)
-            state['supervisor_pgid']=child.pid;save_state(job,state)
+            state.update(supervisor_pgid=child.pid,boot_session=boot_session());save_state(job,state)
             while child.poll() is None:
                 if (job/'cancel.requested').exists() or stop_event is not None and stop_event.is_set() or guard is not None and not guard():raise KeyboardInterrupt
                 if time.monotonic()-last_progress>=1:

@@ -1,6 +1,6 @@
 "use strict";
 const $=q=>document.querySelector(q);
-const token=$('meta[name="agentdesk-token"]').content;
+const token=window.AgentdeskToken;
 let data=null,stateFingerprint="",page="live",activeRun=null,modalAction=null,searchText="",providerFilter="all",scopeFilter="all",effectiveProject="",registryReport=null,registryLoading=false,toastTimer;
 const labels={overview:DeskI18n.t("Задачи"),agents:DeskI18n.t("Агенты"),projects:DeskI18n.t("Проекты"),workflows:DeskI18n.t("Шаблоны процессов"),activity:DeskI18n.t("История"),live:DeskI18n.t("Работа сейчас"),settings:DeskI18n.t("Настройки")};
 const statuses={pending:[DeskI18n.t("Ожидает"),""],ready:[DeskI18n.t("Готово к запуску"),"purple"],running:[DeskI18n.t("Отмечена в работе"),"purple"],awaiting_approval:[DeskI18n.t("Нужно согласование"),"amber"],done:[DeskI18n.t("Завершено"),"green"],failed:[DeskI18n.t("Ошибка"),"red"],cancelled:[DeskI18n.t("Отменено"),"red"],skipped:[DeskI18n.t("Пропущено"),""]};

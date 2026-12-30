@@ -58,6 +58,10 @@ class AppServer(ThreadingHTTPServer):
         port=self.server_address[1]
         self.hosts={f"127.0.0.1:{port}",f"localhost:{port}"}
         self.origins={"http://"+host for host in self.hosts}
+    def launch_url(self):
+        # Every local account can reach this port, so pages never contain the
+        # token. Browsers do not send the fragment in requests.
+        return f"http://127.0.0.1:{self.server_address[1]}/#key={self.token}"
 
 class Handler(BaseHTTPRequestHandler):
     server_version="Agentenda"
@@ -87,19 +91,18 @@ class Handler(BaseHTTPRequestHandler):
         valid=(len(tokens)==1 and tokens[0].isascii() and secrets.compare_digest(tokens[0],self.server.token)
                and len(origins)<=1 and (origins[0] in self.server.origins if origins else not write)
                and site not in ("cross-site","same-site"))
-        if not valid:self.send(403,{"error":"Same-origin session token required"})
+        if not valid:self.send(403,{"error":"Session required; open the link Agentenda printed at startup"})
         return valid
     def do_GET(self):
         if not self.local():return
         if self.path.startswith("/api/") and not self.authorized():return
         if self.path=="/":
-            text=(STATIC/"index.html").read_text().replace("__CSRF_TOKEN__",self.server.token)
-            self.send(200,text,"text/html; charset=utf-8")
+            self.send(200,(STATIC/"index.html").read_text(),"text/html; charset=utf-8")
         elif self.path=="/worktrees":
-            self.send(200,(STATIC/"worktrees.html").read_text().replace("__CSRF_TOKEN__",self.server.token),"text/html; charset=utf-8")
+            self.send(200,(STATIC/"worktrees.html").read_text(),"text/html; charset=utf-8")
         elif self.path=="/adaptive":
-            self.send(200,(STATIC/"adaptive.html").read_text().replace("__CSRF_TOKEN__",self.server.token),"text/html; charset=utf-8")
-        elif self.path in ("/app.css","/navigation.css","/app.js","/worktrees.css","/worktrees.js","/managed.css","/i18n.js","/i18n-en.js","/adaptive.js","/adaptive.css"):
+            self.send(200,(STATIC/"adaptive.html").read_text(),"text/html; charset=utf-8")
+        elif self.path in ("/app.css","/navigation.css","/app.js","/worktrees.css","/worktrees.js","/managed.css","/session.js","/i18n.js","/i18n-en.js","/adaptive.js","/adaptive.css"):
             path=STATIC/self.path[1:]
             self.send(200,path.read_bytes(),"text/css; charset=utf-8" if path.suffix==".css" else "text/javascript; charset=utf-8")
         elif self.path=="/api/state":self.send(200,{**self.server.store.state(),"project_discovery":self.server.discovery.snapshot()})
@@ -245,7 +248,7 @@ class Handler(BaseHTTPRequestHandler):
 def serve(store:Store,port,*,open_browser=False):
     if not 0<=port<=65535:raise ValueError("Invalid port")
     app=AppServer(store,port)
-    print(f"Agentenda · http://127.0.0.1:{app.server_address[1]} · manual workflow, simulation worker, optional local role planner",flush=True)
+    print(f"Agentenda · {app.launch_url()} · manual workflow, simulation worker, optional local role planner",flush=True)
     app.simulator.start()
     app.local_worker.start()
     app.provider_worker.start()
@@ -253,7 +256,7 @@ def serve(store:Store,port,*,open_browser=False):
     app.discovery.start()
     if open_browser:
         import threading,webbrowser
-        threading.Thread(target=lambda:webbrowser.open(f"http://127.0.0.1:{app.server_address[1]}/"),daemon=True,name="agentdesk-open-browser").start()
+        threading.Thread(target=lambda:webbrowser.open(app.launch_url()),daemon=True,name="agentdesk-open-browser").start()
     import signal
     def terminate(_signum,_frame):raise KeyboardInterrupt
     prior=signal.signal(signal.SIGTERM,terminate)

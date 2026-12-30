@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
-  const token = document.querySelector('meta[name=agentdesk-token]').content;
+  const token = window.AgentdeskToken;
   const languageKey = 'agentdesk-language';
   let language = navigator.language?.toLowerCase().startsWith('ru') ? 'ru' : 'en';
   try { const saved = localStorage.getItem(languageKey); if (['ru','en'].includes(saved)) language = saved; } catch {}
