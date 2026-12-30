@@ -563,7 +563,7 @@ function settings(){
     if(ws.initialized||ws.roots.length)root.append(roots);
     const providers=el("div","card workspace-card");
     providers.id="monitor-settings";
-    providers.append(put(el("div","workspace-card-head"),put(el("div"),el("h2","",DeskI18n.t("Наблюдение за провайдерами")),el("p","sub",DeskI18n.t("Включай только те приложения, сессии которых хочешь видеть. Их переписка читается на этом Mac, чтобы показать и перенести её.")))));
+    providers.append(put(el("div","workspace-card-head"),put(el("div"),el("h2","",DeskI18n.t("Наблюдение за провайдерами")),el("p","sub",DeskI18n.t("Включай только те приложения, сессии которых хочешь видеть. Их переписка читается на этом Mac, чтобы показать её и продолжить в другом приложении.")))));
     for(const [key,name,detail] of [["claude","Claude Code",DeskI18n.t("Локальный статус сессий и известных субагентов")],["codex","Codex",DeskI18n.t("Последний записанный статус turn, без доказательства живого процесса")]]){
         const toggle=el("input");toggle.type="checkbox";toggle.checked=!!ws.monitors[key];toggle.setAttribute("aria-label",DeskI18n.t("Наблюдение за ")+name);
         toggle.onchange=async()=>{try{await api("/api/workspace/monitors",{claude:key==="claude"?toggle.checked:!!ws.monitors.claude,codex:key==="codex"?toggle.checked:!!ws.monitors.codex});await refresh();toast(DeskI18n.t("Настройка сохранена"));}catch(e){toast(e.message,true);}};
@@ -1416,7 +1416,7 @@ function workCard(work){
         el("div","home-meta",(work.both?DeskI18n.t("Есть в Claude и Codex, последнее в ")+workNames[work.provider]:workNames[work.provider])+" · "+timeLabel(new Date(work.at*1000).toISOString())),
         el("div","home-detail work-last",(work.last.role==="user"?DeskI18n.t("Ты")+": ":"")+work.last.text),place?folder:null,
         put(el("div","home-meta"),press(ui.open?DeskI18n.t("Скрыть переписку"):DeskI18n.t("Показать переписку"),"work-link","history",()=>ui.open?set({open:false,messages:null,scroll:null}):read())));
-    const go=press(ui.moving?DeskI18n.t("Переносим…"):DeskI18n.t("Перенести в ")+name,"home-action","move",move);
+    const go=press(ui.moving?DeskI18n.t("Открываем…"):DeskI18n.t("Продолжить в ")+name,"home-action","move",move);
     go.setAttribute("aria-disabled",String(!!ui.moving));go.setAttribute("aria-label",go.textContent+" · "+work.title);
     const card=put(el("div","home-row work-card"),info,go),note=(...parts)=>{const box=put(el("div","work-note"),...parts);box.setAttribute("role","status");card.append(box);};
     if(ui.ask==="folder"){
@@ -1426,10 +1426,10 @@ function workCard(work){
         pick.onchange=()=>set(pick.value==="other"?{other:true}:{other:false,folder:pick.value,ask:pick.value&&place?"":"folder"});
         const path=input("work_path:"+id,ui.typed||"","/Users/…");path.dataset.agent="work-path:"+id;path.setAttribute("aria-label",DeskI18n.t("Полный путь к папке"));path.oninput=()=>{ui.typed=path.value;};
         note(el("p","",DeskI18n.t("Какая папка у этого проекта?")),put(el("div","work-actions"),pick,ui.other?path:null,
-            press(DeskI18n.t("Перенести в ")+name,"home-action","folder-go",()=>{if(ui.other){ui.folder=(ui.typed||"").trim();if(!ui.folder)return path.focus();}if(ui.folder||work.project)move();})));
+            press(DeskI18n.t("Продолжить в ")+name,"home-action","folder-go",()=>{if(ui.other){ui.folder=(ui.typed||"").trim();if(!ui.folder)return path.focus();}if(ui.folder||work.project)move();})));
     }
-    if(ui.ask==="busy")note(el("p","",workNames[work.provider]+DeskI18n.t(" ещё работает в этой сессии. Если перенести сейчас, оба смогут менять одни и те же файлы.")),
-        put(el("div","work-actions"),press(DeskI18n.t("Подожду"),"home-action","wait",()=>set({ask:""})),press(DeskI18n.t("Всё равно перенести"),"home-action","sure",()=>{ui.sure=true;move();})));
+    if(ui.ask==="busy")note(el("p","",workNames[work.provider]+DeskI18n.t(" ещё работает в этой сессии. Если продолжить сейчас, оба смогут менять одни и те же файлы.")),
+        put(el("div","work-actions"),press(DeskI18n.t("Подожду"),"home-action","wait",()=>set({ask:""})),press(DeskI18n.t("Всё равно продолжить"),"home-action","sure",()=>{ui.sure=true;move();})));
     if(ui.result){
         const link=el("a","home-history",DeskI18n.t("Открыть ")+name);link.href=ui.result.provider==="codex"?"codex://threads/"+ui.result.session_id:"claude://resume?session="+ui.result.session_id;
         note(el("p","",(ui.result.opened?DeskI18n.t("Открыто в ")+name+". ":DeskI18n.t("Сессия готова, но приложение не открылось. "))
@@ -1464,7 +1464,7 @@ function shownWorks(){
 function worksBlock(liveRows){
     const section=put(el("section","home-group"),el("h2","",DeskI18n.t("Твои сессии Claude и Codex"))),works=shownWorks();
     section.dataset.state="outside";
-    if(workList?.length)section.append(el("p","mini",DeskI18n.t("Закончился лимит в Claude? Перенеси сессию в Codex и работай дальше с того же места, или наоборот. Сам перенос лимит не тратит: переписка уйдёт в другой сервис, только когда ты напишешь там первое сообщение.")));
+    if(workList?.length)section.append(el("p","mini",DeskI18n.t("Закончился лимит в Claude? Продолжи в Codex с того же места, или наоборот. Там откроется копия сессии, исходная останется как есть. Лимит не тратится, и переписка никуда не уходит, пока ты не напишешь там первое сообщение.")));
     if(workError)section.append(el("p","mini",DeskI18n.t("Не удалось обновить список сессий.")));
     if(workAll){
         const find=input("work_query",workQuery,DeskI18n.t("Найти по названию или проекту"));find.type="search";find.dataset.agent="work-query";find.setAttribute("aria-label",find.placeholder);

@@ -91,7 +91,7 @@ An offline macOS installer can be built from this repository: see its [Quick Sta
 - **Step-by-step plans** for design, research, releases and other work without code. The planner is local and does not call a model. You carry out each step yourself or approve a request.
 - **Agent roles** imported from your Claude and Codex definitions. An imported role is a description, not a running agent.
 - **Session monitoring** for Claude Code and Codex, based on local metadata. It can be out of date and does not prove that a session is active.
-- **Continue in the other app.** When the limit runs out in Claude Code, move the session to Codex with its conversation and project folder, or the other way round. You can close Agentenda afterwards. The original session is not changed.
+- **Continue in the other app.** When the limit runs out in Claude Code, open a copy of the session in Codex with its conversation and project folder, or the other way round. You can close Agentenda afterwards. The original session stays as it is.
 - **[Checked text requests](docs/ADAPTIVE.ru.md)** (guide in Russian): a request with a fixed JSON structure, a local check and your final decision.
 - **[Backup and recovery](BACKUP_RECOVERY.md)** of the local database.
 
