@@ -157,3 +157,8 @@ html[data-theme=dark] {
 .brand-copy { min-width:0; }
 .brand-tagline { line-height:1.35; white-space:normal; }
 footer .creator-credit { padding:0; white-space:normal; }
+
+@media(max-width:650px) {
+  .mobile-project-nav #toggle-nav { display:grid; }
+  .mobile-project-nav:not(.mobile-project-nav-open) .sidebar { display:none; }
+}

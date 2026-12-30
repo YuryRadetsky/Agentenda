@@ -335,6 +335,7 @@ class ListingTests(SessionTransferTests):
         self.write(log, imported + [message('user', 'More', '2026-12-30T01:00:00Z'), message('assistant', 'Codex part', '2026-12-30T01:00:01Z')])
         work, = self.works()
         self.assertEqual((work['provider'], work['last']['text']), ('codex', 'Codex part'))
+        self.assertEqual(work['copies'], {'codex': THREAD, 'claude': SID})
         self.assertEqual(sorted(work['ids']), sorted([SID, THREAD]))                   # both sides lead to this card
         copy = transfer.continue_in_claude(THREAD, self.shop, self.home)
         work, = self.works()
@@ -345,6 +346,8 @@ class ListingTests(SessionTransferTests):
                                 'message': {'role': 'assistant', 'content': 'Back in Claude'}}) + '\n')
         work, = self.works()
         self.assertEqual((work['provider'], work['session_id'], work['title']), ('claude', copy['session_id'], 'Add search'))
+        self.assertEqual(work['copies'], {'claude': copy['session_id'], 'codex': THREAD})
+        self.assertNotIn('codex', next(w for w in self.works(('claude',)) if w['session_id'] == copy['session_id'])['copies'])
 
     def test_helpers_and_scratch_sessions_are_left_out(self):
         self.write(self.home / '.codex/sessions/2026/12/08' / ('rollout-2026-12-08T10-00-00-' + THREAD + '.jsonl'), [

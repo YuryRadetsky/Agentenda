@@ -100,7 +100,7 @@ class HomeScreenTests(unittest.TestCase):
         const document=Object.assign(new EventTarget(),{activeElement:null}),modal=Object.assign(new EventTarget(),{open:false}),drawn=[],seen=[];
         const previous={contains:()=>false,replaceWith:next=>drawn.push(next)},content={firstElementChild:previous};
         const $=id=>id==="#modal"?modal:content;let data={},stateFingerprint="s",lastLiveFingerprint="l",page="live",tick=0;
-        const [overview,agents,projects,workflows,activity,settings]=Array(6).fill(()=>0),live=()=>++tick;
+        const [overview,agents,projects,workflows,activity,settings,sessions]=Array(7).fill(()=>0),live=()=>++tick;
         const fire=(type,extra={})=>document.dispatchEvent(Object.assign(new Event(type),{button:0},extra));
         const wait=()=>new Promise(done=>setTimeout(done,200));
         ''' + section('let viewPressed=false', 'let revealTeam=false;') + '''
@@ -210,6 +210,26 @@ class HomeScreenTests(unittest.TestCase):
             const rows=[{action:seen,session_id:'a'},{action:seen,session_id:'b'},{action:seen,session_id:'x'},{action:'done',session_id:'c'},{action:seen,session_id:'c'}];
             console.log(JSON.stringify([historyWorks(rows,works).map(w=>w&&w.session_id),historyWorks(rows,null).length]))""")
         self.assertEqual(found, [['b', None, None, None, 'c'], 5])
+
+    def test_sessions_search_project_names_and_match_both_apps(self):
+        found = self.node('const DeskI18n={t:x=>x};' + section('function folderName(', '// A session shown')
+                          + section('function workProjectName(', 'function workCard(') + """
+            const projects=[{name:"Example Store",path:"/a/shop"}];
+            const work={title:"Checkout retry",project:"/a/shop",provider:"codex",copies:{claude:"one",codex:"two"}};
+            console.log(JSON.stringify([
+                sessionMatches(work,"store RETRY","claude",projects),
+                sessionMatches(work,"store unrelated","all",projects),
+                sessionMatches({...work,copies:{codex:"two"}},"shop","claude",projects)
+            ]))""")
+        self.assertEqual(found, [True, False, False])
+
+    def test_existing_session_links_only_target_native_apps(self):
+        links = self.node(section('function sessionLink(', 'function existingSessionActions(') + """
+            const id="a1234567-0000-4000-8000-0123456789ab";
+            console.log(JSON.stringify([sessionLink("codex",id),sessionLink("claude",id),
+                sessionLink("other",id),sessionLink("codex","../anything")]))""")
+        self.assertEqual(links, ['codex://threads/a1234567-0000-4000-8000-0123456789ab',
+                                 'claude://resume?session=a1234567-0000-4000-8000-0123456789ab', '', ''])
 
     def test_a_running_session_is_not_listed_twice(self):
         rows = self.node(section('function liveBesideWorks(', 'async function loadWorks(') + """console.log(JSON.stringify(

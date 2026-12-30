@@ -499,8 +499,13 @@ def listing(providers, home=None, hidden=()):
         card = max(group, key=lambda x: x[:2])[2]
         project = card['project'] or next((c['project'] for _, _, c in group if c['project']), None)
         if project not in hidden:
+            copies = {}
+            for _, _, member in sorted(group, key=lambda x: x[:2], reverse=True):
+                if member['project'] not in hidden:
+                    copies.setdefault(member['provider'], member['session_id'])
             works.append({k: card[k] for k in ('provider', 'session_id', 'title', 'last', 'busy', 'at')}
-                         | {'project': project, 'ids': [c['session_id'] for _, _, c in group], 'both': len({c['provider'] for _, _, c in group}) > 1})
+                         | {'project': project, 'ids': [c['session_id'] for _, _, c in group],
+                            'both': len(copies) > 1, 'copies': copies})
     return sorted(works, key=lambda w: w['at'], reverse=True)
 
 
