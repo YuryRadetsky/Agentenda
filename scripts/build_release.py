@@ -75,6 +75,8 @@ def smoke_install(archive, folder, scratch):
         z.extractall(home)
     subprocess.run([sys.executable,'-I','install_agentdesk.py'],cwd=home/folder,env=env,check=True,timeout=180)
     root = home/'Library/Application Support/Agentenda'
+    if not (root/'Start Agentenda.command').is_file() or (root/'Start AgentDesk.command').exists():
+        raise ValueError('Clean installation must create only the Agentenda launcher')
     version = (root/'current').read_text().strip()
     runtime = root/'runtime'/version/'bin/python'
     command = [str(runtime),'-I','-m','agentenda','--db',str(home/'demo.sqlite3')]

@@ -2,7 +2,7 @@
 
 Agentenda, formerly AgentDesk, is the approved product name from alpha.27.
 The name joins agent and agenda; pronunciation: AY-jent-EN-duh.
-No public repository, domain or trademark registration has been made.
+A public repository is available at [Agentenda](https://github.com/YuryRadetsky/Agentenda). Domain and trademark registration are not implied.
 
 - The new distribution is `agentenda`. Use `python -m agentenda` or the
   installed `agentenda` command. The existing `agentdesk` entry point and
@@ -16,10 +16,11 @@ No public repository, domain or trademark registration has been made.
   no database, WAL, worktrees, provider configuration or credential file
   is moved or copied. If both roots contain state, select the intended
   database explicitly with `--db`; nothing is merged.
-- The new launcher is Start Agentenda.command; Start AgentDesk.command
-  remains a compatibility launcher. The installer uses a new versioned
-  runtime and retains prior runtimes and their database. It never replaces
-  a release using the same version but a different checksum.
+- The source checkout and new installations use only `Start Agentenda.command`.
+  An existing legacy launcher in an older installation is left untouched for
+  compatibility. The installer uses a new versioned runtime and retains
+  prior runtimes and their database. It never replaces a release using the
+  same version but a different checksum.
 - The old browser storage keys, loopback origin/port, header
   `X-AgentDesk-Token`, MCP server/tool identifiers, and stored receipt
   format names stay stable. These are compatibility interfaces, not the

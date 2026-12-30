@@ -135,7 +135,6 @@ def install(bundle_dir,root=None):
                 # previous installation or database.
                 shutil.rmtree(target,ignore_errors=True);raise
         launcher=root/'Start Agentenda.command';atomic_text(launcher,LAUNCHER,0o700)
-        atomic_text(root/'Start AgentDesk.command',LAUNCHER,0o700)
         atomic_text(root/'current',version+'\n')
     return launcher
 
