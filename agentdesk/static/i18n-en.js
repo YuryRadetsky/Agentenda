@@ -1,5 +1,15 @@
 /* Static UI dictionary, reviewed permission and navigation labels. */
 window.AgentDeskEnglish=Object.freeze({
+  "Открыть ответ": "View response",
+  "Список может быть неполным": "List may be incomplete",
+  "По записи": "Recorded",
+  "Нужно твоё решение": "Needs your decision",
+  "Все сессии": "All sessions",
+  "Внешняя сессия": "External session",
+  "История попыток": "Attempt history",
+  "Посмотреть причину": "View reason",
+  "Расход неизвестен": "Usage unknown",
+  "Провайдер сообщил о лимите": "Provider reported a limit",
   "Вход + выход": "Input + output",
   "Отправка не подтверждена": "Dispatch not confirmed",
   "Проверки без подтверждения": "Unconfirmed checks",
