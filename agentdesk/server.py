@@ -1,5 +1,6 @@
 """Loopback HTTP adapter. No shell, model execution, file serving outside assets."""
 from __future__ import annotations
+import errno
 import json
 import re
 import secrets
@@ -247,7 +248,11 @@ class Handler(BaseHTTPRequestHandler):
 
 def serve(store:Store,port,*,open_browser=False):
     if not 0<=port<=65535:raise ValueError("Invalid port")
-    app=AppServer(store,port)
+    try:app=AppServer(store,port)
+    except OSError as exc:
+        if exc.errno!=errno.EADDRINUSE:raise
+        raise ValueError(f"Port {port} is busy. Agentenda is probably already running: open the link printed in its Terminal window. "
+                         "To restart it, press Ctrl+C there first. To use another port, add --port or set AGENTENDA_PORT for the launcher.") from None
     print(f"Agentenda · {app.launch_url()} · manual workflow, simulation worker, optional local role planner",flush=True)
     app.simulator.start()
     app.local_worker.start()

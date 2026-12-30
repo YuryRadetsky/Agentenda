@@ -15,6 +15,7 @@
 - Follow a code task in one home-screen row under its own title, with the current step, requests used and a Stop button. Review the diff, tests and reviewer notes, then accept or reject the result in one window; acceptance stages the patch and leaves the commit to the owner. A stopped task explains why and can be refined.
 - Choose an installed Ollama model instead of Codex for a code task. Codex edits the copy through its local mode with an empty profile, so no account usage is spent. A missing, replaced or remote model stops the task; it never falls back to the cloud. The same model reviews the diff, and the result window says so.
 - Accept a result when project files were saved again or copied without content changes; this used to be reported as a conflict.
+- Open the browser when the source checkout is started with `Start Agentenda.command`, and explain a busy port instead of printing only a system error.
 - Keep clicks that coincide with an automatic refresh of the page. Previously, the attempt history link could ignore them.
 
 ## 0.1.0-alpha.31 — P0 reliability developer preview

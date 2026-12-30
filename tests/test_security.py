@@ -3,6 +3,7 @@ from pathlib import Path
 import http.client
 import json
 import os
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -10,7 +11,7 @@ import threading
 import unittest
 from urllib.request import build_opener,ProxyHandler,Request
 from urllib.error import HTTPError
-from agentdesk.server import AppServer
+from agentdesk.server import AppServer,serve
 from agentdesk.store import Store
 from agentdesk import worktrees,worktree_runner,worktree_reviewer,worktree_tests,worktree_adoption
 from agentdesk.safe_io import read_regular,read_object
@@ -22,6 +23,19 @@ class SecurityTests(unittest.TestCase):
     def reject(self,code,path,body=None,headers=None):
         with self.assertRaises(HTTPError) as error:self.request(path,body,headers)
         self.assertEqual(error.exception.code,code)
+    def test_busy_port_explains_what_to_do(self):
+        # A second double-click used to end with only "[Errno 48] Address already in use".
+        with self.assertRaisesRegex(ValueError,'already running.*link.*--port'):
+            serve(self.store,self.server.server_address[1])
+
+    def test_double_click_opens_the_browser(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            launcher=shutil.copy(Path(__file__).parents[1]/'Start Agentenda.command',tmp)
+            python=Path(tmp)/'.venv/bin/python';python.parent.mkdir(parents=True)
+            python.write_text('#!/bin/sh\necho "$@"\n');python.chmod(0o700)
+            out=subprocess.run(['/bin/bash',launcher],capture_output=True,text=True,timeout=10,check=True).stdout
+        self.assertIn('serve --port',out);self.assertTrue(out.rstrip().endswith('--open'),out)
+
     def test_protected_read_api_and_cross_origin(self):
         self.assertEqual(self.request('/').status,200)
         for path in ('/api/state','/api/lifecycle','/api/system','/api/registry/preview','/api/handoffs/'+'a'*16):self.reject(403,path)
