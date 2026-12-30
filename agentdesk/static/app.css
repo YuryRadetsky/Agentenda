@@ -884,3 +884,7 @@ button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-vis
 .home-board .home-meta { font-size:12px; }
 .home-board .home-counts button { flex:1 1 auto; justify-content:center; }
 .home-board .home-counts button[aria-pressed="true"] { box-shadow:inset 0 0 0 1px var(--home-state); }
+.result-body { grid-column:1/-1; display:flex; flex-direction:column; gap:12px; min-width:0; }
+.result-body .task-actions { max-width:none; justify-content:flex-start; }
+.result-checks { margin:0; padding:0; list-style:none; display:grid; gap:6px; font-size:14px; }
+.home-action:disabled { opacity:.55; cursor:default; }

@@ -12,6 +12,7 @@
 - List a new task on the home screen as soon as it is created, with its next step, instead of only after its first run.
 - Start a code task from one window with one approval: the plan shows the exact files, request text, tests, request limit and time limit before anything is created. The approved cycle edits a separate copy, runs offline tests, repairs once at most and reviews the diff. Repeating the approval never starts it again.
 - List a repaired result under decisions on the home screen; it was hidden among finished work.
+- Follow a code task in one home-screen row under its own title, with the current step, requests used and a Stop button. Review the diff, tests and reviewer notes, then accept or reject the result in one window; acceptance stages the patch and leaves the commit to the owner. A stopped task explains why and can be refined.
 - Keep clicks that coincide with an automatic refresh of the page. Previously, the attempt history link could ignore them.
 
 ## 0.1.0-alpha.31 — P0 reliability developer preview

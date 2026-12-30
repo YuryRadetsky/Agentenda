@@ -89,7 +89,7 @@ function createPlan(projectId,initial={}){
     function updateMode(){if(!customized)provider.value=recommendedProvider(p.value);mode.textContent=project(p.value)?.path?DeskI18n.t("Покажем план, файлы и лимит запросов. Без твоего согласия ничего не запустится."):DeskI18n.t("Можно подготовить план и локальные черновики без облачных моделей.");}
     p.onchange=updateMode;updateMode();
     modal(DeskI18n.t("Новая задача"),[field(DeskI18n.t("Проект"),p),field(DeskI18n.t("Что нужно сделать?"),goal),mode,advancedFields(field(DeskI18n.t("Тип задачи"),kind),field(DeskI18n.t("Предпочитаемый агент"),provider),field(DeskI18n.t("Ограничения (необязательно)"),constraints),btn(DeskI18n.t("Использовать готовый шаблон"),"secondary",()=>{const id=p.value;closeModal();createRun(id);}))],DeskI18n.t("Показать план"),async f=>{
-        const again={...f,provider:customized?f.provider:""},report=await api("/api/orchestration/preview",f);let reason="";
+        const again={...f,provider:customized?f.provider:"",replaces:initial.replaces},report=await api("/api/orchestration/preview",f);let reason="";
         if(project(f.project_id)?.path&&["development","debug"].includes(report.plan.kind)&&(!customized||["codex","either"].includes(f.provider))){
             const request={project_id:f.project_id,goal:f.goal,kind:f.kind,constraints:f.constraints};
             try{const start=await api("/api/worktrees/task-start-preview",request);return ()=>showStart(start,request,again);}
@@ -111,6 +111,11 @@ const startReasons=[
     ["Provider executable unavailable",DeskI18n.t("Codex не найден на этом Mac. Установи его и войди в аккаунт.")],
     ["it again",DeskI18n.t("Запуск не начался: проект или план изменился. Нажми «Изменить» и посмотри план ещё раз.")]
 ];
+// A refined task replaces the stopped one only once the new one exists.
+async function closeReplaced(again){
+    try{if(again.replaces)await api("/api/worktrees/task-reject",{id:again.replaces});return ()=>{};}
+    catch(e){return ()=>toast(DeskI18n.t("Прежняя задача не закрыта: ")+resultReason(e.message),true);}
+}
 function startReason(message){return startReasons.find(([part])=>message.includes(part))?.[1]||message;}
 function showStart(plan,request,again){
     const m=plan.manifest,minutes=Math.ceil(m.timeout_seconds/60),files=plan.files.length;
@@ -130,14 +135,14 @@ function showStart(plan,request,again){
         btn(DeskI18n.t("Изменить"),"secondary",()=>{closeModal();createPlan(request.project_id,again);})
     ],DeskI18n.t("Согласовать и запустить"),async()=>{
         let r;try{r=await api("/api/worktrees/task-start",{...request,request_id:plan.request_id,expected:plan.fingerprint});}catch(e){throw Error(startReason(e.message));}
-        activeRun=r.run_id;return ()=>{go("live");toast(["starting","running"].includes(r.status)?DeskI18n.t("Codex начал работу. Ход и результат будут здесь."):DeskI18n.t("Задача уже создана. Проверь её состояние."));};
+        const replaced=await closeReplaced(again);activeRun=r.run_id;return ()=>{go("live");toast(["starting","running"].includes(r.status)?DeskI18n.t("Codex начал работу. Ход и результат будут здесь."):DeskI18n.t("Задача уже создана. Проверь её состояние."));replaced();};
     });
 }
 function showPlan(report,fields,again,reason){
     const p=report.plan,assigned=p.steps.filter(s=>s.assignment.provider!=="manual"),ready=assigned.filter(s=>["registered","catalog_only"].includes(s.assignment.availability)).length;
     const summary=put(el("div","plan-summary"),el("strong","",DeskI18n.t(p.kind_label)+" · "+p.project_name),el("p","task-info",p.goal),el("span","mini",p.steps.length+DeskI18n.t(" этапов · ")+ready+DeskI18n.t(" ролей для подготовки запроса · 2 проверки после результата")));
     const note=p.requested_kind==="auto"?(p.classifier_matches.length===1?DeskI18n.t("Тип задачи подобран по цели."):DeskI18n.t("Предложен универсальный план разработки.")):DeskI18n.t("Тип задачи выбран вручную.");
-    modal(DeskI18n.t("Предлагаемый план работы"),[reason?el("div","warn-box",DeskI18n.t("Запустить одной кнопкой не получится. ")+reason+DeskI18n.t(" Ниже обычный план: его этапы запускаются по отдельности.")):null,summary,el("p","sub",note),planSteps(p.steps),el("div","warn-box",ready<assigned.length||project(p.project_id)?.path&&ready===0?DeskI18n.t("Не все роли готовы к запуску. Этап можно выполнить вручную или подключить подходящего агента. Модель не запускается без твоего согласия."):DeskI18n.t("Ты принимаешь план и будешь согласовывать внешние запуски и результаты. Сейчас создается только задача.")),btn(DeskI18n.t("Изменить параметры"),"secondary",()=>{closeModal();createPlan(fields.project_id,again);})],DeskI18n.t("Принять план и открыть задачу"),async()=>{const r=await api("/api/orchestration/create",{...fields,expected:report.fingerprint});activeRun=r.run_id;return ()=>go("overview");});
+    modal(DeskI18n.t("Предлагаемый план работы"),[reason?el("div","warn-box",DeskI18n.t("Запустить одной кнопкой не получится. ")+reason+DeskI18n.t(" Ниже обычный план: его этапы запускаются по отдельности.")):null,summary,el("p","sub",note),planSteps(p.steps),el("div","warn-box",ready<assigned.length||project(p.project_id)?.path&&ready===0?DeskI18n.t("Не все роли готовы к запуску. Этап можно выполнить вручную или подключить подходящего агента. Модель не запускается без твоего согласия."):DeskI18n.t("Ты принимаешь план и будешь согласовывать внешние запуски и результаты. Сейчас создается только задача.")),btn(DeskI18n.t("Изменить параметры"),"secondary",()=>{closeModal();createPlan(fields.project_id,again);})],DeskI18n.t("Принять план и открыть задачу"),async()=>{const r=await api("/api/orchestration/create",{...fields,expected:report.fingerprint});const replaced=await closeReplaced(again);activeRun=r.run_id;return ()=>{go("overview");replaced();};});
 }
 $("#new-run").onclick=()=>createPlan();
 for(const b of document.querySelectorAll(".nav"))b.onclick=()=>go(b.dataset.page);
@@ -1067,10 +1072,20 @@ function monitorSetup(){
             btn(DeskI18n.t("Выбрать источники"),"primary",open)),orbitArt());
 }
 let homeFilter="";
+// A code task keeps one row while its route runs and until the owner decides.
+const routeOf=(job,jobs)=>jobs.find(x=>x.route?.job_id===job.id)?.route;
+const runOpen=job=>!!data?.runs.find(r=>r.id===job.run_id)?.tasks.some(t=>["pending","running","awaiting_approval"].includes(t.status));
+const routeState=(job,route,open)=>{
+    if(!route?.one_approval)return "";
+    if(["starting","running","cancelling"].includes(route.status))return "active";
+    if(job.status==="applied")return job.pending_action==="record_task_result"?"attention":"";
+    if(route.status==="awaiting_owner")return job.status==="released"?"":"attention";
+    return open&&["needs_attention","cancelled","interrupted_unknown"].includes(route.status)?"failed":"";
+};
 // The open step of each run that no current attempt represents, at most one per run.
 function nextSteps(){
     if(!managedReading)return [];
-    const current=managedReading.jobs.filter(j=>managedActive.has(j.status)||managedAttention.has(j.status)||j.status==="prepared");
+    const current=managedReading.jobs.filter(j=>managedActive.has(j.status)||managedAttention.has(j.status)||j.status==="prepared"||routeState(j,routeOf(j,managedReading.jobs),runOpen(j)));
     const shown=new Set(current.map(j=>j.run_id+"/"+j.task_id)),busy=new Set(current.filter(j=>j.status!=="obsolete").map(j=>j.run_id));
     return (data?.runs||[]).flatMap(run=>{
         const find=status=>run.tasks.find(t=>t.status===status&&!shown.has(run.id+"/"+t.id));
@@ -1124,6 +1139,15 @@ function homeTasks(){
         const canOpen=j.kind!=="worktree"||j.project_id;
         const open=()=>canOpen?openManaged(j).catch(e=>toast(e.message,true)):location.assign("/worktrees");
         const graph=j.run_id&&attempts.length>1?"#graph?run="+j.run_id:null;
+        const route=routeOf(j,attempts),routed=routeState(j,route,runOpen(j)),id=attempts.find(a=>a.route===route)?.id;
+        if(routed&&run){
+            const step=routed==="active"?(route.status==="cancelling"?DeskI18n.t("Останавливается"):routeSteps[route.stage]||DeskI18n.t("Готовится / в очереди")):routed==="attention"?DeskI18n.t("Готово к приёмке"):route.status==="cancelled"?DeskI18n.t("Остановлено тобой"):route.status==="interrupted_unknown"?DeskI18n.t("Работа прервалась"):DeskI18n.t("Codex не довёл задачу до конца");
+            items.push({key,title:run.title,meta:j.project_name+" · Codex",state:routed,graph,attempts:attempts.length,stale:!!managedError,
+                details:[step,DeskI18n.t("запросов ")+route.reserved+"/"+route.limit,route.seconds_left?DeskI18n.t("осталось до ")+Math.ceil(route.seconds_left/60)+DeskI18n.t(" мин"):""],
+                action:routed==="active"?DeskI18n.t("Остановить"):routed==="attention"?DeskI18n.t("Проверить и принять"):DeskI18n.t("Что случилось"),
+                open:()=>routed==="active"?stopTask(id):openResult(id,run).catch(e=>toast(resultReason(e.message),true)),disabled:route.status==="cancelling"});
+            continue;
+        }
         items.push({key,title,meta,details,state,action,open,graph,attempts:attempts.length,at:record?.updated_at,stale:!!managedError});
     }
     for(const {run,task,state} of nextSteps()){
@@ -1161,6 +1185,61 @@ function homeTasks(){
     }
     return items.sort((a,b)=>String(b.at||"").localeCompare(String(a.at||"")));
 }
+const routeSteps={editing:DeskI18n.t("Codex меняет код"),repairing:DeskI18n.t("Codex дорабатывает код"),preparing_repair:DeskI18n.t("Готовится доработка"),checking:DeskI18n.t("Идут тесты и ревью")};
+const resultReasons=[
+    ["source_commit_changed",DeskI18n.t("После запуска в проекте появился новый коммит. Результат сделан для прежней версии.")],
+    ["source_checkout_dirty",DeskI18n.t("В проекте есть незакоммиченные изменения. Закоммить или убери их, затем проверь снова.")],
+    ["patch_conflict",DeskI18n.t("Изменения не накладываются на текущие файлы проекта.")],
+    ["application attempt already exists",DeskI18n.t("Принятие уже начиналось и не завершилось. Проверь файлы проекта и индекс Git вручную.")],
+    ["Application could not be verified",DeskI18n.t("Не удалось подтвердить, что изменения записаны. Проверь файлы проекта и индекс Git вручную.")],
+    ["Wait until isolated execution",DeskI18n.t("Сейчас выполняется другая задача. Дождись её завершения и попробуй снова.")],
+    ["Application plan changed",DeskI18n.t("Проект изменился, пока экран был открыт. Открой результат ещё раз.")],
+    ["Editor did not complete",DeskI18n.t("Codex не завершил запрос. Возможно, закончился лимит или пропала связь.")],
+    ["Editor produced no candidate patch",DeskI18n.t("Codex не внёс изменений.")],
+    ["Existing tests or test manifest changed",DeskI18n.t("Codex изменил уже существующие тесты или их настройки, поэтому проверка остановлена.")],
+    ["Quality check did not pass",DeskI18n.t("Тесты или ревью не прошли, согласованные попытки закончились.")],
+    ["Route plan, provider, test scope",DeskI18n.t("Во время работы изменился проект, набор тестов или Codex.")],
+    ["may already contain",DeskI18n.t("Изменения уже могли попасть в проект. Сначала проверь файлы и индекс Git.")],
+    ["Cannot confirm that the process has stopped",DeskI18n.t("Прежний процесс ещё может работать. Попробуй снова позже, не позднее чем через 15 минут.")],
+    ["Route deadline exceeded",DeskI18n.t("Работа прервалась: приложение остановилось или вышло время.")],
+    ["Route not managed by this process",DeskI18n.t("Работа прервалась: приложение остановилось или вышло время.")],
+    ["Route cancelled",DeskI18n.t("Ты остановил задачу.")]
+];
+function resultReason(message){return resultReasons.find(([part])=>(message||"").includes(part))?.[1]||message||DeskI18n.t("Причина не записана.");}
+function stopTask(id){
+    modal(DeskI18n.t("Остановить задачу?"),[el("p","sub",DeskI18n.t("Уже отправленные запросы остаются в расходе. Проект не изменится, копия с наработками сохранится."))],DeskI18n.t("Остановить"),
+        async()=>{await api("/api/worktrees/route-cancel",{id});return ()=>{toast(DeskI18n.t("Останавливаем. Это может занять несколько секунд."));loadManagedLive();};});
+}
+async function openResult(id,run){
+    const r=await api("/api/worktrees/task-result",{id}),ready=r.status==="awaiting_owner",applied=r.status==="applied",mark={A:"+",D:"−"};
+    const fold=(title,text,open)=>{const box=put(el("details","role-details"),el("summary","",title),el("div","task-result",text));box.open=!!open;return box;};
+    const close=message=>async()=>{try{await api("/api/worktrees/task-reject",r.touched?{id,touched:true}:{id});}catch(e){throw Error(resultReason(e.message));}return ()=>{toast(message);loadManagedLive();};};
+    const again=()=>createPlan(run.project_id,{goal:run.orchestration?.goal||run.title,constraints:run.orchestration?.constraints||"",kind:run.orchestration?.requested_kind||"auto",replaces:id});
+    const show=(title,parts,label,action)=>modal(title,[put(el("div","result-body"),...parts.filter(Boolean))],label,action);
+    const quiet=()=>{$("#toast").className="toast";};   // nothing was saved, only another window opens
+    const checks=r.checks.map(c=>el("li","",(({passed:"✓ ",reviewed:"✓ ",failed:"✕ "})[c.status]||"• ")+(c.kind==="independent_review"?DeskI18n.t("Независимое ревью"):DeskI18n.t("Тесты: ")+c.kind)+" · "+(({passed:DeskI18n.t("пройдены"),reviewed:DeskI18n.t("выполнено, прочти замечания ниже"),failed:DeskI18n.t("не пройдены")})[c.status]||DeskI18n.t("не выполнено"))));
+    const body=[
+        put(el("div","plan-summary"),el("strong","",run.title),el("p","mini",DeskI18n.t("Попыток: ")+r.attempts+DeskI18n.t(" · запросов к Codex: ")+r.requests)),
+        !ready&&!applied?el("div","warn-box",resultReason(r.error||(r.status==="interrupted_unknown"?"Route deadline exceeded":""))):r.blocked?el("div","warn-box",resultReason(r.blocked)):null,
+        checks.length?put(el("ul","result-checks"),...checks):null,
+        r.review?fold(DeskI18n.t("Замечания ревьюера"),r.review,true):null,
+        r.changes.length?fold(DeskI18n.t("Изменённые файлы: ")+r.changes.length,r.changes.map(c=>(mark[c.status]||"±")+" "+c.path).join("\n"),true):null,
+        r.patch?fold(DeskI18n.t("Изменения построчно"),r.patch):r.patch_truncated?el("p","sub",DeskI18n.t("Изменений слишком много для этого окна. Посмотри их на подробной странице.")):null
+    ];
+    const details=btn(DeskI18n.t("Подробная страница"),"secondary",()=>location.assign("/worktrees#job="+r.job_id));
+    const accept=async()=>{let done;try{done=await api("/api/worktrees/task-accept",{id,expected:r.expected||""});}catch(e){throw Error(resultReason(e.message));}return ()=>{toast(done.complete?DeskI18n.t("Принято. Изменения в проекте, осталось сделать коммит."):DeskI18n.t("Изменения в проекте. Часть этапов задачи осталась открытой."));loadManagedLive();};};
+    if(applied)return show(DeskI18n.t("Изменения уже в проекте"),[...body,el("p","sub",DeskI18n.t("Осталось закрыть задачу. Проект больше не изменится."))],DeskI18n.t("Закрыть задачу"),accept);
+    if(r.touched)return show(DeskI18n.t("Проверь проект вручную"),[...body,el("p","sub",DeskI18n.t("Изменения уже могли попасть в проект. Закрытие задачи их не отменит.")),put(el("div","task-actions"),details)],DeskI18n.t("Закрыть задачу"),close(DeskI18n.t("Задача закрыта. Проверь файлы проекта перед коммитом.")));
+    if(ready){
+        const reject=btn(DeskI18n.t("Отклонить"),"secondary",()=>{closeModal();modal(DeskI18n.t("Отклонить результат?"),[el("p","sub",DeskI18n.t("Проект не изменится, задача закроется. Копия и история сохранятся."))],DeskI18n.t("Отклонить"),close(DeskI18n.t("Отклонено. Проект не изменён.")));});
+        const controls=put(el("div","task-actions"),reject,details);
+        if(r.expected)return show(DeskI18n.t("Проверь и прими"),[...body,el("p","sub",DeskI18n.t("Изменения попадут в файлы проекта и будут готовы к коммиту. Коммит сделаешь сам.")),controls],DeskI18n.t("Принять изменения"),accept);
+        return show(DeskI18n.t("Пока нельзя принять"),[...body,controls],DeskI18n.t("Проверить снова"),async()=>()=>{quiet();openResult(id,run).catch(e=>toast(resultReason(e.message),true));});
+    }
+    return show(DeskI18n.t("Задача остановлена"),[...body,el("p","sub",DeskI18n.t("Проект не изменён. Уточни задачу, чтобы посмотреть новый план, или закрой её.")),
+        put(el("div","task-actions"),btn(DeskI18n.t("Закрыть задачу"),"secondary",()=>{closeModal();modal(DeskI18n.t("Закрыть задачу?"),[el("p","sub",DeskI18n.t("Проект не изменится, задача закроется. Копия и история сохранятся."))],DeskI18n.t("Закрыть задачу"),close(DeskI18n.t("Задача закрыта.")));}),details)],
+        DeskI18n.t("Уточнить задачу"),async()=>()=>{quiet();again();});
+}
 function homeRow(item){
     const row=el("div","home-row");
     row.dataset.state=item.state;
@@ -1174,7 +1253,7 @@ function homeRow(item){
         detail.append(" · ",link);
     }
     const action=btn(item.action,"home-action",item.open);
-    action.dataset.agent="home:"+item.key;
+    action.dataset.agent="home:"+item.key;action.disabled=!!item.disabled;
     action.setAttribute("aria-label",item.action+" · "+item.title+" · "+item.meta);
     return put(row,icon,put(el("div","home-info"),el("strong","",item.title),el("div","home-meta",item.meta),detail),action);
 }

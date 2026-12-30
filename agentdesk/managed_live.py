@@ -398,7 +398,10 @@ def _route(fd, jid, now, active_route):
         if status in ('starting','running'):
             if active_route != ('route', jid) or deadline <= now:status='interrupted_unknown'
             elif _entry(fd,'route.cancel.requested') is not None:status='cancelling'
-        return {'stage': r['stage'], 'status': status, 'reserved': used, 'limit': limit,
+        current = r.get('current_job_id')
+        if not isinstance(current, str) or not worktrees.JOB.fullmatch(current):
+            current = None
+        return {'stage': r['stage'], 'status': status, 'reserved': used, 'limit': limit, 'job_id': current,
                 'seconds_left': int(max(0, deadline-now)) if status == 'running' else None,
                 'tokens': {k: sum(x[k] for x in reports if k in x)
                            for k in ('input_tokens','output_tokens','cached_input_tokens')
@@ -620,6 +623,7 @@ def worktree_graph(conn, run_id, storage, now, active_route=None):
 def snapshot(store, storage=None, *, clock=time.time, history=False, active_route=None):
     """Return JSON-safe managed job metadata, bounded and side-effect free."""
     now = clock()
+    from . import task_start
     out = {'jobs': [], 'summary': dict.fromkeys(('running', 'attention', 'prepared', 'finished'), 0),
            'truncated': False, 'observed_at': datetime.fromtimestamp(now, timezone.utc).isoformat()}
     with store.connection() as conn:
@@ -705,6 +709,8 @@ def snapshot(store, storage=None, *, clock=time.time, history=False, active_rout
                         reviews, tests, checks_truncated = _checks(fd, now)
                         adoption = _adoption(fd, now)
                         route = _route(fd, jid, now, active_route)
+                        if route:
+                            route['one_approval'] = bool(row) and row['run_id'] == task_start.identity(jid, 'run')
                     finally:
                         os.close(fd)
                 except (OSError, ValueError, TypeError, KeyError, AttributeError):

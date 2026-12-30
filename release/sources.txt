@@ -54,6 +54,7 @@ agentdesk/static/worktrees.html
 agentdesk/static/worktrees.js
 agentdesk/store.py
 agentdesk/system_stats.py
+agentdesk/task_result.py
 agentdesk/task_start.py
 agentdesk/workflow.py
 agentdesk/workspace.py
@@ -118,6 +119,7 @@ tests/test_release.py
 tests/test_security.py
 tests/test_source_catalog.py
 tests/test_system_stats.py
+tests/test_task_result.py
 tests/test_task_start.py
 tests/test_workspace.py
 tests/test_worktree_route.py

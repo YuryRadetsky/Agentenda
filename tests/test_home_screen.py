@@ -30,7 +30,8 @@ class HomeScreenTests(unittest.TestCase):
 
     def test_every_refusal_explained_on_screen_is_a_real_server_message(self):
         parts = self.node('const DeskI18n={t:x=>x};' + section('const startReasons=[', 'function startReason(')
-                          + 'console.log(JSON.stringify(startReasons.map(x=>x[0])))')
+                          + section('const resultReasons=[', 'function resultReason(')
+                          + 'console.log(JSON.stringify([...startReasons,...resultReasons].map(x=>x[0])))')
         server = ''.join(p.read_text() for p in APP.parents[1].glob('*.py'))
         self.assertEqual([p for p in parts if p not in server], [])
 
@@ -67,7 +68,7 @@ class HomeScreenTests(unittest.TestCase):
     def steps(self, runs, jobs, workflows=()):
         script = 'let data=' + json.dumps({'runs': runs, 'workflows': list(workflows)}) + ',managedReading=' + json.dumps(jobs and {'jobs': jobs[0]}) + ''';
         const managedActive=new Set(["running"]),managedAttention=new Set(["needs_review","obsolete"]);
-        ''' + section('function nextSteps(', '\nfunction ') + '''
+        ''' + section('const routeOf=', 'function latestAttempt(') + '''
         console.log(JSON.stringify(nextSteps().map(({run,task,state})=>[run.id,task.id,state])));
         '''
         return self.node(script)
@@ -95,6 +96,33 @@ class HomeScreenTests(unittest.TestCase):
         # Parallel work must not hide a step that waits for approval.
         waiting = run(task('a', 'running'), task('b', 'awaiting_approval'), task('c', 'pending', True))
         self.assertEqual(self.steps(waiting, job('running')), [['r', 'b', 'attention']])
+
+    def test_code_task_keeps_one_row_until_the_owner_decides(self):
+        run = [{'id': 'r', 'tasks': [{'id': 'a', 'status': 'pending', 'ready': True}]}]
+        job = lambda name, status, route=None, **extra: {'id': name, 'run_id': 'r', 'task_id': 'a', 'status': status, 'route': route} | extra
+        route = lambda status, target: {'status': status, 'job_id': target, 'one_approval': True}
+
+        def state(*jobs, open=True):
+            return self.node('const managedActive=new Set(),managedAttention=new Set();' + section('const routeOf=', 'function nextSteps(')
+                             + 'const jobs=' + json.dumps(jobs) + ';console.log(JSON.stringify(routeState(jobs[0],routeOf(jobs[0],jobs),' + json.dumps(open) + ')))')
+        cases = {
+            'active': [(job('a1', 'released', route('running', 'a1')),),                       # between two attempts
+                       (job('a2', 'prepared'), job('a1', 'released', route('running', 'a2')))],
+            'attention': [(job('a2', 'needs_review'), job('a1', 'released', route('awaiting_owner', 'a2'))),
+                          (job('a1', 'applied', route('awaiting_owner', 'a1'), pending_action='record_task_result'),)],
+            'failed': [(job('a1', 'cancelled', route('cancelled', 'a1')),),
+                       (job('a1', 'needs_review', route('needs_attention', 'a1')),),
+                       (job('a1', 'interrupted_unknown', route('interrupted_unknown', 'a1')),),
+                       (job('a1', 'released', route('needs_attention', 'a1')),)],                 # the repair copy was never made
+        }
+        for expected, examples in cases.items():
+            for jobs in examples:
+                self.assertEqual(state(*jobs), expected)
+                self.assertEqual(self.steps(run, (list(jobs),)), [], jobs)   # no duplicate "next step" row
+        for closed in (job('a1', 'released', route('awaiting_owner', 'a1')), job('a1', 'applied', route('awaiting_owner', 'a1')),
+                       job('a1', 'needs_review', route('awaiting_owner', 'a1') | {'one_approval': False}), job('a1', 'needs_review')):
+            self.assertEqual(state(closed), '')
+        self.assertEqual(state(job('a1', 'released', route('needs_attention', 'a1')), open=False), '')
 
     def test_repaired_result_replaces_the_released_first_attempt(self):
         def latest(*jobs):

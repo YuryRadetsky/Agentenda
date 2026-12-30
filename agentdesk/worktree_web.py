@@ -6,7 +6,7 @@ import threading
 from pathlib import Path
 from . import worktrees,worktree_runner,worktree_bindings as bindings,worktree_reviewer,worktree_tests,worktree_adoption
 from .provider_transport import discover
-from . import quality_pipeline, worktree_route, task_start
+from . import quality_pipeline, worktree_route, task_start, task_result
 from .safe_io import read_object
 
 class WorktreeWeb:
@@ -325,6 +325,9 @@ class WorktreeWeb:
             if self.thread and self.thread.is_alive():raise ValueError('An isolated execution is already active')
             return task_start.preview(self.store,self.storage,self.discovery,body)
         if action=='task-start' and set(body)=={'project_id','goal','kind','constraints','request_id','expected'}:return task_start.start(self,body)
+        if action=='task-result' and set(body)=={'id'}:return task_result.preview(self,body['id'])
+        if action=='task-reject' and set(body) in ({'id'},{'id','touched'}):return task_result.reject(self,body['id'],body.get('touched',False))
+        if action=='task-accept' and set(body)=={'id','expected'}:return task_result.accept(self,body['id'],body['expected'])
         if action=='task-preview' and set(body)=={'task_id','role'}:
             bindings.expire_preparation(self.store,body['task_id']);return bindings.preview(self.store,body['task_id'],body['role'])
         if action=='task-prepare' and set(body)=={'task_id','role','expected'}:return bindings.prepare(self.store,body['task_id'],body['role'],body['expected'],self.storage)
