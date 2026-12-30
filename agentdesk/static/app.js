@@ -77,6 +77,10 @@ function planSteps(steps){
 }
 function advancedFields(...fields){return put(el("details","role-details"),el("summary","",DeskI18n.t("Дополнительные настройки")),put(el("div","manual-fields"),...fields));}
 function recommendedProvider(projectId){const path=project(projectId)?.path;if(!path)return "manual";const providers=new Set([...data.agents,...(data.workspace_agents||[])].filter(a=>!a.scope||a.scope===path).map(a=>a.provider));return providers.size>1?"either":providers.size===1?[...providers][0]:"manual";}
+// A space never occurs in a model name, so this value cannot match one.
+const claudeWorker="claude code";
+// The same sentences describe both cloud agents; only the name differs.
+const named=(text,agent)=>agent==="claude"?text.replaceAll("Codex","Claude Code"):text;
 function createPlan(projectId,initial={}){
     if(!data.projects.length){createRun(projectId);return;}
     const selected=projectId||initial.project_id||data.runs.find(r=>r.id===activeRun)?.project_id||data.projects[0].id;
@@ -90,20 +94,20 @@ function createPlan(projectId,initial={}){
     p.onchange=updateMode;updateMode();
     // No name attribute: the ordinary plan request does not know this field.
     const option=(name,size)=>new Option(name+DeskI18n.t(" · на этом Mac")+(size?" · "+Math.round(size/1e9)+DeskI18n.t(" ГБ"):""),name);
-    const worker=el("select");worker.append(new Option("Codex",""));
+    const worker=el("select");worker.append(new Option("Codex",""),new Option("Claude Code",claudeWorker));if(initial.agent==="claude")worker.value=claudeWorker;
     const workerField=field(DeskI18n.t("Кто выполнит"),worker);
     // A chosen model stays selected even when Ollama is off; the preview then explains why.
     if(initial.local_model){worker.append(option(initial.local_model));worker.value=initial.local_model;}
-    workerField.hidden=!initial.local_model;
-    api("/api/worktrees/local-models",{}).then(r=>{for(const m of r.models){if(m.name!==initial.local_model)worker.append(option(m.name,m.size));workerField.hidden=false;}}).catch(()=>{});
+    api("/api/worktrees/local-models",{}).then(r=>{for(const m of r.models){if(m.name!==initial.local_model)worker.append(option(m.name,m.size));}}).catch(()=>{});
     modal(DeskI18n.t("Новая задача"),[field(DeskI18n.t("Проект"),p),field(DeskI18n.t("Что нужно сделать?"),goal),workerField,mode,advancedFields(field(DeskI18n.t("Тип задачи"),kind),field(DeskI18n.t("Предпочитаемый агент"),provider),field(DeskI18n.t("Ограничения (необязательно)"),constraints),btn(DeskI18n.t("Использовать готовый шаблон"),"secondary",()=>{const id=p.value;closeModal();createRun(id);}))],DeskI18n.t("Показать план"),async f=>{
-        const again={...f,provider:customized?f.provider:"",local_model:worker.value,replaces:initial.replaces},local=worker.value,report=await api("/api/orchestration/preview",f);let reason="";
+        const claude=worker.value===claudeWorker,again={...f,provider:customized?f.provider:"",local_model:claude?"":worker.value,agent:claude?"claude":null,replaces:initial.replaces},local=claude?"":worker.value,report=await api("/api/orchestration/preview",f);let reason="";
         const code=project(f.project_id)?.path&&["development","debug"].includes(report.plan.kind);
+        if(claude&&!code)throw Error(DeskI18n.t("Claude Code здесь выполняет только задачи с кодом в папке проекта. Выбери Codex или тип «Разработка»."));
         if(local&&!code)throw Error(DeskI18n.t("Локальная модель пока выполняет только задачи с кодом в папке проекта. Выбери Codex или тип «Разработка»."));
-        if(code&&(local||!customized||["codex","either"].includes(f.provider))){
-            const request={project_id:f.project_id,goal:f.goal,kind:f.kind,constraints:f.constraints,...(local?{local_model:local}:{})};
+        if(code&&(local||claude||!customized||["codex","either"].includes(f.provider))){
+            const request={project_id:f.project_id,goal:f.goal,kind:f.kind,constraints:f.constraints,...(local?{local_model:local}:{}),...(claude?{agent:"claude"}:{})};
             try{const start=await api("/api/worktrees/task-start-preview",request);return ()=>showStart(start,request,again);}
-            catch(e){reason=startReason(e.message);if(local||e.message.includes("already active"))throw Error(reason);}
+            catch(e){reason=startReason(e.message);if(local||claude||e.message.includes("already active"))throw Error(reason);}
         }
         return ()=>showPlan(report,f,again,reason);
     });
@@ -113,12 +117,16 @@ const startReasons=[
     ["exact Git checkout root",DeskI18n.t("Проект указывает на вложенную папку. Добавь корневую папку репозитория.")],
     ["Local Git operation failed",DeskI18n.t("Не удалось прочитать последний коммит. Проверь, что в проекте есть хотя бы один коммит.")],
     ["No supported offline tests",DeskI18n.t("В последнем коммите нет тестов, которые можно запустить: папки tests, Package.swift или npm test.")],
-    ["Possible sensitive file",DeskI18n.t("В последнем коммите есть файл, похожий на ключи или пароли. Убери его из Git, чтобы он не попал к Codex.")],
+    ["Possible sensitive file",DeskI18n.t("В последнем коммите есть файл, похожий на ключи или пароли. Убери его из Git, чтобы он не попал в облако.")],
     ["Symlinks and submodules",DeskI18n.t("В проекте есть символические ссылки или подмодули. Для них автоматический запуск не работает.")],
     ["Snapshot exceeds",DeskI18n.t("Проект слишком большой для отдельной копии.")],
     ["already active",DeskI18n.t("Сейчас выполняется другая задача. Дождись её завершения и попробуй снова.")],
     ["Provider CLI not installed",DeskI18n.t("Codex не найден на этом Mac. Установи его и войди в аккаунт.")],
     ["Provider executable unavailable",DeskI18n.t("Codex не найден на этом Mac. Установи его и войди в аккаунт.")],
+    ["Claude Code unavailable",DeskI18n.t("Claude Code не найден на этом Mac или его версия не подходит. Установи или обнови его.")],
+    ["CLAUDE_CONFIG_DIR=~/.claude-agentdesk",DeskI18n.t("Claude Code не вошёл в аккаунт. Выполни в терминале: ")+"CLAUDE_CONFIG_DIR=~/.claude-agentdesk claude auth login"],
+    ["Claude Code is not signed in",DeskI18n.t("Claude Code не вошёл в аккаунт. Выполни в терминале: ")+"claude auth login"],
+    ["Claude Code sign-in state is unknown",DeskI18n.t("Не удалось проверить вход в Claude Code. Попробуй снова.")],
     ["Local Ollama unavailable",DeskI18n.t("Ollama не отвечает. Открой приложение Ollama и попробуй снова.")],
     ["Chosen local model is not installed",DeskI18n.t("Выбранная локальная модель не найдена в Ollama или не умеет менять файлы.")],
     ["it again",DeskI18n.t("Запуск не начался: проект или план изменился. Нажми «Изменить» и посмотри план ещё раз.")]
@@ -130,24 +138,24 @@ async function closeReplaced(again){
 }
 function startReason(message){return startReasons.find(([part])=>message.includes(part))?.[1]||message;}
 function showStart(plan,request,again){
-    const m=plan.manifest,minutes=Math.ceil(m.timeout_seconds/60),files=plan.files.length,local=plan.local_model;
+    const m=plan.manifest,minutes=Math.ceil(m.timeout_seconds/60),files=plan.files.length,local=plan.local_model,agent=plan.agent;
     const step=(n,title,text)=>put(el("li","plan-step"),stepDisc(n),put(el("div","plan-step-body"),el("strong","",title),el("span","task-info",text)));
     const fold=(title,text)=>put(el("details","role-details"),el("summary","",title),el("div","task-result",text));
     modal(DeskI18n.t("Проверь и запусти"),[
         put(el("div","plan-summary"),el("strong","",plan.project_name),el("p","task-info",plan.goal),plan.constraints?el("p","mini",DeskI18n.t("Ограничения: ")+plan.constraints):null),
         put(el("ol","plan-steps"),
-            step(1,local?local+DeskI18n.t(" изменит код"):DeskI18n.t("Codex изменит код"),DeskI18n.t("В отдельной копии. Твой проект не изменится, пока ты не примешь результат.")),
-            step(2,DeskI18n.t("Тесты пройдут на этом Mac"),plan.tests.join(", ")+(local?DeskI18n.t(". Если они упадут, модель один раз доработает код. Если она изменит уже существующие тесты, запуск остановится."):DeskI18n.t(". Если они упадут, Codex один раз доработает код. Если он изменит уже существующие тесты, запуск остановится."))),
-            step(3,local?DeskI18n.t("Та же модель проверит изменения"):DeskI18n.t("Другой запрос Codex проверит изменения"),local?DeskI18n.t("Такое ревью слабее. Перед принятием прочти изменения сам."):DeskI18n.t("Ревьюер увидит только изменения, без права их править.")),
+            step(1,local?local+DeskI18n.t(" изменит код"):named(DeskI18n.t("Codex изменит код"),agent),DeskI18n.t("В отдельной копии. Твой проект не изменится, пока ты не примешь результат.")),
+            step(2,DeskI18n.t("Тесты пройдут на этом Mac"),plan.tests.join(", ")+(local?DeskI18n.t(". Если они упадут, модель один раз доработает код. Если она изменит уже существующие тесты, запуск остановится."):named(DeskI18n.t(". Если они упадут, Codex один раз доработает код. Если он изменит уже существующие тесты, запуск остановится."),agent))),
+            step(3,local?DeskI18n.t("Та же модель проверит изменения"):named(DeskI18n.t("Другой запрос Codex проверит изменения"),agent),local?DeskI18n.t("Такое ревью слабее. Перед принятием прочти изменения сам."):DeskI18n.t("Ревьюер увидит только изменения, без права их править.")),
             step(4,DeskI18n.t("Решение примешь ты"),DeskI18n.t("Коммит и отправку делаешь сам."))),
-        local?el("div","warn-box",DeskI18n.t("Модель работает на этом Mac через Ollama: лимит Codex не тратится, код не уходит в облако. Времени: до ")+minutes+DeskI18n.t(" мин. Она займёт много памяти.")):el("div","warn-box",DeskI18n.t("Запросов к Codex: до ")+m.max_model_calls+DeskI18n.t(" · времени: до ")+minutes+DeskI18n.t(" мин. Запросы расходуют лимит твоего аккаунта, денежного предела у них нет.")),
-        el("p","sub",local?DeskI18n.t("Модель получит файлы последнего коммита. Незакоммиченные изменения не войдут."):DeskI18n.t("Codex получит файлы последнего коммита. Незакоммиченные изменения не войдут.")),
+        local?el("div","warn-box",DeskI18n.t("Модель работает на этом Mac через Ollama: лимит Codex не тратится, код не уходит в облако. Времени: до ")+minutes+DeskI18n.t(" мин. Она займёт много памяти.")):el("div","warn-box",named(DeskI18n.t("Запросов к Codex: до "),agent)+m.max_model_calls+DeskI18n.t(" · времени: до ")+minutes+(agent==="claude"?DeskI18n.t(" мин. Запросы расходуют лимит твоего аккаунта Claude. Claude Code остановит правку примерно на $2, ревью на $0,50 по своей оценке."):DeskI18n.t(" мин. Запросы расходуют лимит твоего аккаунта, денежного предела у них нет."))),
+        el("p","sub",local?DeskI18n.t("Модель получит файлы последнего коммита. Незакоммиченные изменения не войдут."):named(DeskI18n.t("Codex получит файлы последнего коммита. Незакоммиченные изменения не войдут."),agent)),
         fold(DeskI18n.t("Файлы: ")+files+" · "+plan.commit.slice(0,8),plan.files.join("\n")),
         fold(DeskI18n.t("Точный текст запроса"),m.editor.manifest.prompt),
         btn(DeskI18n.t("Изменить"),"secondary",()=>{closeModal();createPlan(request.project_id,again);})
     ],DeskI18n.t("Согласовать и запустить"),async()=>{
         let r;try{r=await api("/api/worktrees/task-start",{...request,request_id:plan.request_id,expected:plan.fingerprint});}catch(e){throw Error(startReason(e.message));}
-        const replaced=await closeReplaced(again);activeRun=r.run_id;return ()=>{go("live");toast(["starting","running"].includes(r.status)?(local?DeskI18n.t("Локальная модель начала работу. Ход и результат будут здесь."):DeskI18n.t("Codex начал работу. Ход и результат будут здесь.")):DeskI18n.t("Задача уже создана. Проверь её состояние."));replaced();};
+        const replaced=await closeReplaced(again);activeRun=r.run_id;return ()=>{go("live");toast(["starting","running"].includes(r.status)?(local?DeskI18n.t("Локальная модель начала работу. Ход и результат будут здесь."):named(DeskI18n.t("Codex начал работу. Ход и результат будут здесь."),plan.agent)):DeskI18n.t("Задача уже создана. Проверь её состояние."));replaced();};
     });
 }
 function showPlan(report,fields,again,reason){
@@ -747,9 +755,10 @@ async function loadLive(){
 const managedActive=new Set(["running","starting","cancelling"]),managedAttention=new Set(["needs_review","awaiting_approval","failed","interrupted_unknown","needs_attention","obsolete"]);
 const managedLabels={running:[DeskI18n.t("Выполняется"),"green"],starting:[DeskI18n.t("Готовится / в очереди"),"purple"],cancelling:[DeskI18n.t("Останавливается"),"amber"],needs_review:[DeskI18n.t("Нужно проверить"),"amber"],awaiting_approval:[DeskI18n.t("Нужно твое решение"),"amber"],failed:[DeskI18n.t("Ошибка"),"red"],interrupted_unknown:[DeskI18n.t("Нет подтверждения работы"),"amber"],needs_attention:[DeskI18n.t("Нужна проверка"),"amber"],obsolete:[DeskI18n.t("Попытка устарела"),"amber"],prepared:[DeskI18n.t("Готово к запуску"),"purple"],applied:[DeskI18n.t("Принято · staged"),"green"],released:[DeskI18n.t("Задача освобождена"),""],cancelled:[DeskI18n.t("Остановлено"),""]};
 const managedActions={start_execution:DeskI18n.t("Рабочая копия готова — согласуй запуск"),approve_execution:DeskI18n.t("Согласуй точный запрос"),review_patch:DeskI18n.t("Посмотри изменения, тесты и ревью"),review_draft:DeskI18n.t("Проверь черновик перед передачей"),record_task_result:DeskI18n.t("Запиши принятый результат в задачу"),approve_task:DeskI18n.t("Утверди этап в процессе"),inspect_execution:DeskI18n.t("Проверь состояние и частичный результат"),inspect_checks:DeskI18n.t("Проверь результаты тестов и ревью"),inspect_adoption:DeskI18n.t("Проверь состояние исходного проекта"),inspect_obsolete:DeskI18n.t("Остались материалы старой попытки")};
+const managedAgent=j=>(j.route||routeOf(j,managedReading?.jobs||[]))?.agent;
 const managedLocal=j=>(j.route||routeOf(j,managedReading?.jobs||[]))?.local_model;
-function managedProvider(j){const local=managedLocal(j);if(local&&!["test","adoption","owner"].includes(j.stage))return "Ollama · "+local;if(j.kind==="worktree")return j.stage==="reviewer"?DeskI18n.t("Codex · независимое ревью"):j.stage==="test"?DeskI18n.t("Локальные тесты"):j.stage==="adoption"?DeskI18n.t("Agentenda · принятие"):j.stage==="owner"?DeskI18n.t("Agentenda · решение владельца"):DeskI18n.t("Codex · рабочая копия");return j.provider==="local"?DeskI18n.t("Ollama · локально"):providerTitle(j.provider)+DeskI18n.t(" · текстовый запрос");}
-function managedMatches(j){return (liveProject==="all"||j.project_id===liveProject)&&(liveProvider==="all"||liveProvider==="Codex"&&!managedLocal(j)&&(j.kind==="worktree"||j.provider==="codex")||liveProvider==="Claude Code"&&j.provider==="claude"||liveProvider==="Local"&&(managedLocal(j)||j.provider==="local"));}
+function managedProvider(j){const local=managedLocal(j);if(local&&!["test","adoption","owner"].includes(j.stage))return "Ollama · "+local;if(j.kind==="worktree")return j.stage==="reviewer"?named(DeskI18n.t("Codex · независимое ревью"),managedAgent(j)):j.stage==="test"?DeskI18n.t("Локальные тесты"):j.stage==="adoption"?DeskI18n.t("Agentenda · принятие"):j.stage==="owner"?DeskI18n.t("Agentenda · решение владельца"):named(DeskI18n.t("Codex · рабочая копия"),managedAgent(j));return j.provider==="local"?DeskI18n.t("Ollama · локально"):providerTitle(j.provider)+DeskI18n.t(" · текстовый запрос");}
+function managedMatches(j){return (liveProject==="all"||j.project_id===liveProject)&&(liveProvider==="all"||liveProvider==="Codex"&&!managedLocal(j)&&!managedAgent(j)&&(j.kind==="worktree"||j.provider==="codex")||liveProvider==="Claude Code"&&(j.provider==="claude"||managedAgent(j)==="claude")||liveProvider==="Local"&&(managedLocal(j)||j.provider==="local"));}
 function managedScope(j){if(liveScope==="all")return true;if(liveScope==="check")return managedAttention.has(j.status);return managedActive.has(j.status)||managedAttention.has(j.status)||j.status==="prepared";}
 function updateLiveBadge(){const external=!liveError&&liveReport?liveReport.projects.flatMap(p=>p.sessions).filter(isLiveRelevant).length:0;const managed=!managedError&&managedReading?new Set(managedReading.jobs.filter(j=>managedActive.has(j.status)||managedAttention.has(j.status)||j.status==="prepared").map(j=>j.task_id||j.id)).size+nextSteps().length:0;const badge=$("#live-count");if(badge){badge.textContent=liveReport||managedReading?external+managed:"—";badge.title=DeskI18n.t("Текущая работа и решения по всем наблюдаемым и управляемым задачам");}}
 function durationLabel(n){if(!Number.isFinite(n))return "";const seconds=Math.floor(n);return seconds>=60?Math.floor(seconds/60)+DeskI18n.t(" мин ")+seconds%60+DeskI18n.t(" сек"):seconds+DeskI18n.t(" сек");}
@@ -1154,8 +1163,8 @@ function homeTasks(){
         const graph=j.run_id&&attempts.length>1?"#graph?run="+j.run_id:null;
         const route=routeOf(j,attempts),routed=routeState(j,route,runOpen(j)),id=attempts.find(a=>a.route===route)?.id;
         if(routed&&run){
-            const step=routed==="active"?(route.status==="cancelling"?DeskI18n.t("Останавливается"):route.local_model&&localSteps[route.stage]||routeSteps[route.stage]||DeskI18n.t("Готовится / в очереди")):routed==="attention"?DeskI18n.t("Готово к приёмке"):route.status==="cancelled"?DeskI18n.t("Остановлено тобой"):route.status==="interrupted_unknown"?DeskI18n.t("Работа прервалась"):route.local_model?DeskI18n.t("Модель не довела задачу до конца"):DeskI18n.t("Codex не довёл задачу до конца");
-            items.push({key,title:run.title,meta:j.project_name+" · "+(route.local_model||"Codex"),state:routed,graph,attempts:attempts.length,stale:!!managedError,
+            const step=routed==="active"?(route.status==="cancelling"?DeskI18n.t("Останавливается"):route.local_model&&localSteps[route.stage]||routeSteps[route.stage]&&named(routeSteps[route.stage],route.agent)||DeskI18n.t("Готовится / в очереди")):routed==="attention"?DeskI18n.t("Готово к приёмке"):route.status==="cancelled"?DeskI18n.t("Остановлено тобой"):route.status==="interrupted_unknown"?DeskI18n.t("Работа прервалась"):route.local_model?DeskI18n.t("Модель не довела задачу до конца"):named(DeskI18n.t("Codex не довёл задачу до конца"),route.agent);
+            items.push({key,title:run.title,meta:j.project_name+" · "+(route.local_model||named("Codex",route.agent)),state:routed,graph,attempts:attempts.length,stale:!!managedError,
                 details:[step,DeskI18n.t("запросов ")+route.reserved+"/"+route.limit,route.seconds_left?DeskI18n.t("осталось до ")+Math.ceil(route.seconds_left/60)+DeskI18n.t(" мин"):""],
                 action:routed==="active"?DeskI18n.t("Остановить"):routed==="attention"?DeskI18n.t("Проверить и принять"):DeskI18n.t("Что случилось"),
                 open:()=>routed==="active"?stopTask(id):openResult(id,run).catch(e=>toast(resultReason(e.message),true)),disabled:route.status==="cancelling"});
@@ -1225,7 +1234,7 @@ const localReasons=[
     ["Existing tests or test manifest changed",DeskI18n.t("Модель изменила уже существующие тесты или их настройки, поэтому проверка остановлена.")],
     ["Route plan, provider, test scope",DeskI18n.t("Во время работы изменился проект, набор тестов или локальная модель, либо остановилась Ollama.")]
 ];
-function resultReason(message,local){return [...(local?localReasons:[]),...resultReasons].find(([part])=>(message||"").includes(part))?.[1]||message||DeskI18n.t("Причина не записана.");}
+function resultReason(message,local,agent){return named([...(local?localReasons:[]),...resultReasons].find(([part])=>(message||"").includes(part))?.[1]||message||DeskI18n.t("Причина не записана."),agent);}
 function stopTask(id){
     modal(DeskI18n.t("Остановить задачу?"),[el("p","sub",DeskI18n.t("Уже отправленные запросы остаются в расходе. Проект не изменится, копия с наработками сохранится."))],DeskI18n.t("Остановить"),
         async()=>{await api("/api/worktrees/route-cancel",{id});return ()=>{toast(DeskI18n.t("Останавливаем. Это может занять несколько секунд."));loadManagedLive();};});
@@ -1234,13 +1243,13 @@ async function openResult(id,run){
     const r=await api("/api/worktrees/task-result",{id}),ready=r.status==="awaiting_owner",applied=r.status==="applied",mark={A:"+",D:"−"};
     const fold=(title,text,open)=>{const box=put(el("details","role-details"),el("summary","",title),el("div","task-result",text));box.open=!!open;return box;};
     const close=message=>async()=>{try{await api("/api/worktrees/task-reject",r.touched?{id,touched:true}:{id});}catch(e){throw Error(resultReason(e.message));}return ()=>{toast(message);loadManagedLive();};};
-    const again=()=>createPlan(run.project_id,{goal:run.orchestration?.goal||run.title,constraints:run.orchestration?.constraints||"",kind:run.orchestration?.requested_kind||"auto",local_model:r.local_model,replaces:id});
+    const again=()=>createPlan(run.project_id,{goal:run.orchestration?.goal||run.title,constraints:run.orchestration?.constraints||"",kind:run.orchestration?.requested_kind||"auto",local_model:r.local_model,agent:r.agent,replaces:id});
     const show=(title,parts,label,action)=>modal(title,[put(el("div","result-body"),...parts.filter(Boolean))],label,action);
     const quiet=()=>{$("#toast").className="toast";};   // nothing was saved, only another window opens
     const checks=r.checks.map(c=>el("li","",(({passed:"✓ ",reviewed:"✓ ",failed:"✕ "})[c.status]||"• ")+(c.kind==="independent_review"?DeskI18n.t("Независимое ревью"):DeskI18n.t("Тесты: ")+c.kind)+" · "+(({passed:DeskI18n.t("пройдены"),reviewed:DeskI18n.t("выполнено, прочти замечания ниже"),failed:DeskI18n.t("не пройдены")})[c.status]||DeskI18n.t("не выполнено"))));
     const body=[
-        put(el("div","plan-summary"),el("strong","",run.title),el("p","mini",DeskI18n.t("Попыток: ")+r.attempts+(r.local_model?DeskI18n.t(" · запросов к ")+r.local_model+": ":DeskI18n.t(" · запросов к Codex: "))+r.requests)),
-        !ready&&!applied?el("div","warn-box",resultReason(r.error||(r.status==="interrupted_unknown"?"Route deadline exceeded":""),r.local_model)):r.blocked?el("div","warn-box",resultReason(r.blocked)):null,
+        put(el("div","plan-summary"),el("strong","",run.title),el("p","mini",DeskI18n.t("Попыток: ")+r.attempts+(r.local_model?DeskI18n.t(" · запросов к ")+r.local_model+": ":named(DeskI18n.t(" · запросов к Codex: "),r.agent))+r.requests)),
+        !ready&&!applied?el("div","warn-box",resultReason(r.error||(r.status==="interrupted_unknown"?"Route deadline exceeded":""),r.local_model,r.agent)):r.blocked?el("div","warn-box",resultReason(r.blocked)):null,
         checks.length?put(el("ul","result-checks"),...checks):null,
         r.local_model&&r.review?el("p","sub",DeskI18n.t("Ревью сделала та же локальная модель, она могла пропустить ошибки. Прочти изменения сам.")):null,
         r.review?fold(DeskI18n.t("Замечания ревьюера"),r.review,true):null,

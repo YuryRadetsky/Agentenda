@@ -12,6 +12,7 @@ agentdesk/__main__.py
 agentdesk/adaptive.py
 agentdesk/backup.py
 agentdesk/benchmark.py
+agentdesk/claude_code.py
 agentdesk/codex_monitor.py
 agentdesk/discovery.py
 agentdesk/dispatcher.py
@@ -98,6 +99,7 @@ tests/test_agentdesk.py
 tests/test_backup.py
 tests/test_benchmark.py
 tests/test_build_release.py
+tests/test_claude_code.py
 tests/test_codex_monitor.py
 tests/test_database_guards.py
 tests/test_discovery.py

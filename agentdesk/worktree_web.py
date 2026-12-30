@@ -323,10 +323,10 @@ class WorktreeWeb:
                 brief='\n'.join(x for x in (goal.get('goal') or run['title'],spec['title'],spec['deliverable'],('Ограничения: '+goal['constraints']) if goal.get('constraints') else '') if x)[:1600]
                 return {'task_id':task['id'],'run_id':task['run_id'],'title':spec['title'],'deliverable':spec['deliverable'],'brief':brief,'generated':bool(goal) or run['workflow_id']=='general-development','goal':goal.get('goal') or run['title'],'constraints':goal.get('constraints') or '', 'roles':roles,'project':info['project'],'task_epoch':epoch}
         if action=='local-models' and not body:return local_model.available()
-        if action=='task-start-preview' and set(body)-{'local_model'}=={'project_id','goal','kind','constraints'}:
+        if action=='task-start-preview' and set(body)-{'local_model','agent'}=={'project_id','goal','kind','constraints'}:
             if self.thread and self.thread.is_alive():raise ValueError('An isolated execution is already active')
-            return task_start.preview(self.store,self.storage,self.discovery,{k:v for k,v in body.items() if k!='local_model'},model=body.get('local_model'))
-        if action=='task-start' and set(body)-{'local_model'}=={'project_id','goal','kind','constraints','request_id','expected'}:return task_start.start(self,body)
+            return task_start.preview(self.store,self.storage,self.discovery,{k:v for k,v in body.items() if k not in ('local_model','agent')},model=body.get('local_model'),agent=body.get('agent'))
+        if action=='task-start' and set(body)-{'local_model','agent'}=={'project_id','goal','kind','constraints','request_id','expected'}:return task_start.start(self,body)
         if action=='task-result' and set(body)=={'id'}:return task_result.preview(self,body['id'])
         if action=='task-reject' and set(body) in ({'id'},{'id','touched'}):return task_result.reject(self,body['id'],body.get('touched',False))
         if action=='task-accept' and set(body)=={'id','expected'}:return task_result.accept(self,body['id'],body['expected'])

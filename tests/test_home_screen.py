@@ -35,6 +35,16 @@ class HomeScreenTests(unittest.TestCase):
         server = ''.join(p.read_text() for p in APP.parents[1].glob('*.py'))
         self.assertEqual([p for p in parts if p not in server], [])
 
+    def test_claude_tasks_are_never_described_as_codex(self):
+        lines = self.node('const DeskI18n={t:x=>x};' + section('const named=', 'function createPlan(')
+                          + section('const localSteps=', 'function stopTask(')
+                          + 'const m="Editor did not complete; no automatic retry";'
+                          'console.log(JSON.stringify([resultReason(m,null,"claude"),resultReason(m),named("Codex","claude")]))')
+        self.assertIn('Claude Code', lines[0])
+        self.assertNotIn('Codex', lines[0])
+        self.assertIn('Codex', lines[1])
+        self.assertEqual(lines[2], 'Claude Code')
+
     def test_refresh_waits_until_the_press_becomes_a_click(self):
         script = '''
         const document=Object.assign(new EventTarget(),{activeElement:null}),modal=Object.assign(new EventTarget(),{open:false}),drawn=[],seen=[];

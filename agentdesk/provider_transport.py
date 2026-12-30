@@ -124,6 +124,23 @@ def codex_environment(local,parent):
         yield environment()|{'CODEX_HOME':home}
 
 
+def worker_environment(manifest,parent):
+    if manifest.get('agent')=='claude':return contextlib.nullcontext(environment('claude',manifest['auth_profile']))
+    return codex_environment(manifest.get('local_model'),parent)
+
+
+def claude_usage(item):
+    u=usage(item.get('usage'));cost=item.get('total_cost_usd')
+    if type(cost) in (float,int) and math.isfinite(cost) and 0<=cost<=100:u['reported_estimated_cost_usd']=round(cost,6)
+    return u
+
+
+def claude_result(raw):
+    item=json.loads(raw)
+    if not isinstance(item,dict) or item.get('type')!='result' or item.get('subtype')!='success' or item.get('is_error') is not False:raise ValueError('Claude did not report a successful result')
+    return item
+
+
 def warning(item):
     # Codex reports missing metadata for a local model this way.
     return isinstance(item,dict) and item.get('type')=='error' and item.get('severity')=='warning'
@@ -141,10 +158,7 @@ def usage(value):
 def parse_output(provider,raw):
     if not isinstance(raw,bytes) or not raw or len(raw)>MAX_TRACE:raise ValueError('Missing or oversized provider output')
     if provider=='claude':
-        item=json.loads(raw)
-        if not isinstance(item,dict) or item.get('type')!='result' or item.get('subtype')!='success' or item.get('is_error') is not False:raise ValueError('Claude did not report a successful result')
-        result=item.get('result');u=usage(item.get('usage'));cost=item.get('total_cost_usd')
-        if type(cost) in (float,int) and math.isfinite(cost) and 0<=cost<=100:u['reported_estimated_cost_usd']=round(cost,6)
+        item=claude_result(raw);result=item.get('result');u=claude_usage(item)
     elif provider=='codex':
         completed=0;started=0;result=None;u={}
         for line in raw.splitlines():
@@ -188,9 +202,7 @@ def diagnose(provider,raw,stderr,returncode,parse_error=None):
     if provider=='claude':
         try:
             item=json.loads(raw)
-            if isinstance(item,dict) and item.get('type')=='result':
-                u=usage(item.get('usage'));cost=item.get('total_cost_usd')
-                if type(cost) in (float,int) and math.isfinite(cost) and 0<=cost<=100:u['reported_estimated_cost_usd']=round(cost,6)
+            if isinstance(item,dict) and item.get('type')=='result':u=claude_usage(item)
         except (ValueError,TypeError):pass
     patterns=(('budget',(b'error_max_budget',b'budget exceeded',b'budget limit')),('quota',(b'rate limit',b'usage limit',b'usage_limit_reached',b'quota exceeded',b'quota_exceeded',b'hit your limit',b'reached your limit')),('authentication',(b'not logged in',b'authentication failed',b'failed to authenticate',b'login reached its time limit',b'authentication error',b'oauth token expired',b'unauthorized',b'invalid api key',b'please log in')),('unsupported_option',(b'unknown option',b'unknown argument',b'unsupported option',b'invalid argument',b'incompatible flag')),('policy',(b'permission denied',b'not allowed',b'policy violation',b'blocked by policy')),('network',(b'connection refused',b'network error',b'connection reset',b'etimedout',b'enotfound')))
     for code,needles in patterns:

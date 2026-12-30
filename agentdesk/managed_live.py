@@ -404,6 +404,7 @@ def _route(fd, jid, now, active_route):
             current = None
         local = r.get('local_model')
         return {'local_model': local if isinstance(local, str) and MODEL_NAME.fullmatch(local) else None,
+                'agent': 'claude' if r.get('agent') == 'claude' else None,
                 'stage': r['stage'], 'status': status, 'reserved': used, 'limit': limit, 'job_id': current,
                 'seconds_left': int(max(0, deadline-now)) if status == 'running' else None,
                 'tokens': {k: sum(x[k] for x in reports if k in x)

@@ -1,8 +1,9 @@
 """Independent, separately approved review of the exact isolated diff."""
 from __future__ import annotations
 import json,os,subprocess,sys,tempfile,time,uuid,re
+from . import claude_code
 from .safe_io import read_object,isolated_module
-from .provider_transport import discover,codex_command,codex_environment,parse_output,binary_identity,MAX_PROMPT,MAX_TRACE
+from .provider_transport import discover,codex_command,worker_environment,parse_output,binary_identity,MAX_PROMPT,MAX_TRACE
 from .handoff import CREDENTIAL
 from .worktrees import load,inspect,digest
 from .worktree_runner import status as execution_status,stop_child
@@ -35,11 +36,14 @@ def preview(storage,jid,sha,discovery=discover):
     cli=discovery('codex')
     # The approval names who may see this code; a manual review cannot widen it.
     from . import worktree_route
-    owner=worktree_route.route_for(storage,jid);approved=worktree_route.status(storage,owner).get('local_model') if owner else None
+    owner=worktree_route.route_for(storage,jid);route=worktree_route.status(storage,owner) if owner else {};approved=route.get('local_model');claude=cli.get('claude')
     if approved and (cli.get('local_model') or {}).get('name')!=approved:raise ValueError('This task was approved for a local model only; no cloud review')
-    args=codex_command(cli,'inherit');args[-1:-1]=['--disable','hooks']
+    if route.get('agent')=='claude' and not claude:raise ValueError('This task was approved for Claude Code only; no review by another agent')
+    if claude:args=claude_code.review_command(claude)
+    else:args=codex_command(cli,'inherit');args[-1:-1]=['--disable','hooks']
     m={'mode':'independent_text_review','id':jid,'patch_sha256':sha,'identity':cli['identity'],'version':cli['version'],'args':args,'prompt':prompt,'timeout_seconds':time_limit(cli.get('local_model')),'project_files_included':False,'automatic_merge':False,'cost_notice':'One separate Codex request may consume allowance; no retry.'}
     if cli.get('local_model'):m.update(local_model=cli['local_model'],cost_notice='The same local model reviews the diff on this Mac. No account usage; no retry.')
+    if claude:m.update(agent='claude',identity=claude['identity'],version=claude['version'],auth_profile=claude['auth_profile'],cost_notice='One separate Claude Code request may consume allowance; estimated limit $'+claude_code.REVIEW_BUDGET+'; no retry.')
     return {'manifest':m,'fingerprint':digest(m)}
 
 
@@ -76,7 +80,7 @@ def execute(storage,jid,sha,expected,discovery=discover,stop_event=None):
     child=None;started=time.monotonic()
     try:
         if stop_event and stop_event.is_set():raise KeyboardInterrupt
-        with codex_environment(local,job) as env,tempfile.TemporaryDirectory(prefix='agentdesk-review-',dir=job) as scratch,tempfile.TemporaryFile(dir=job) as stdin,tempfile.TemporaryFile(dir=job) as stdout,tempfile.TemporaryFile(dir=job) as stderr:
+        with worker_environment(m,job) as env,tempfile.TemporaryDirectory(prefix='agentdesk-review-',dir=job) as scratch,tempfile.TemporaryFile(dir=job) as stdin,tempfile.TemporaryFile(dir=job) as stdout,tempfile.TemporaryFile(dir=job) as stderr:
             stdin.write(m['prompt'].encode());stdin.seek(0)
             cmd=[*isolated_module('agentdesk.worktree_supervisor'),str(os.getpid()),str(limit),str(job/('reviewer-watchdog-'+sha+'.json')),*m['args']]
             child=subprocess.Popen(cmd,cwd=scratch,env=env,stdin=stdin,stdout=stdout,stderr=stderr,start_new_session=True)
@@ -86,7 +90,7 @@ def execute(storage,jid,sha,expected,discovery=discover,stop_event=None):
                 time.sleep(.1)
             stop_child(child)
             if child.returncode:raise ValueError('Reviewer exited unsuccessfully')
-            stdout.seek(0);result=parse_output('codex',stdout.read(MAX_TRACE+1));state.update(status='reviewed',report=result['draft'],usage=result['usage'])
+            stdout.seek(0);result=parse_output(m.get('agent','codex'),stdout.read(MAX_TRACE+1));state.update(status='reviewed',report=result['draft'],usage=result['usage'])
         if inspect(storage,jid)['patch_sha256']!=sha:state.update(status='stale',error='Patch changed during review')
     except KeyboardInterrupt:state.update(status='cancelled',error='Review cancelled; no retry')
     except (ValueError,OSError,TypeError,KeyError):state.update(status='failed',error='Independent review did not complete; no retry')

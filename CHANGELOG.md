@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Choose Claude Code under Who does the work for a code task, next to Codex and local Ollama models. It edits a separate copy with file tools only (no shell or web), Agentenda runs the tests and allows one repair, and a separate request reviews the diff. Each task makes up to three requests on your Claude account, with a Claude Code budget cap of about 2 USD per edit and 0.5 USD per review; these are estimates, not billing guarantees. Sign-in is checked before the plan is shown, and the chosen worker never switches to another one. Codex must still be installed, because its sandbox runs the tests. The real service path is not yet verified; only tests with a stand-in cover it.
 - Start provider, editor, test, review and hook processes from a source checkout without installing the package.
 - Reject duplicate keys, non-finite numbers and mistyped nested values when validating JSON answers.
 - Run offline tests on a clean copy of the base plus the reviewed patch, so ignored workspace files cannot affect the evidence. The copy has no Git metadata.

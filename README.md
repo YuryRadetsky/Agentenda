@@ -8,7 +8,7 @@ Created by Yury Radetsky · Apache 2.0 · Developer alpha 0.1.0-alpha.31
 
 [Русская версия](README.ru.md) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Security](SECURITY.md)
 
-> **Developer preview, not production-ready.** The full cycle is covered by tests with a stand-in for the AI, and has run once with a real local model on a small sample project. It has not yet been validated with cloud Codex.
+> **Developer preview, not production-ready.** The full cycle is covered by tests with a stand-in for the AI, and has run once with a real local model on a small sample project. It has not yet been validated with cloud Codex or Claude Code.
 
 ![Home screen with one task waiting for a decision and one in progress](docs/images/home-en.png)
 
@@ -61,9 +61,9 @@ The printed link contains a private key that changes with every start. If the pa
 
 The project must be a Git repository with at least one commit and tests that Agentenda can run: Python `unittest` in `tests`, a Swift package, or `npm test`. Commit your own changes first.
 
-You also need the [Codex CLI](https://github.com/openai/codex), signed in if you use the cloud. A code task makes up to three Codex requests, which use your account's allowance.
+You also need the [Codex CLI](https://github.com/openai/codex). Its sandbox runs the tests, so it must be installed even when Claude Code writes the change. With cloud Codex, sign in first; a code task makes up to three requests, which use your account's allowance. With Claude Code, sign in to Claude Code first: Agentenda checks this before it shows the plan and shows the sign-in command if you are not signed in. Those requests use your Claude account's allowance, up to three per task.
 
-Add the project, press **New task** and start with one small change.
+Add the project, press **New task**, choose who does the work under **Who does the work** and start with one small change.
 
 ### Use a local model
 
@@ -100,14 +100,14 @@ The interface is available in English and Russian.
 
 - One code task runs at a time, and there are no completion notifications yet.
 - If the AI changes existing tests, the run stops. New tests must go into new files.
-- Claude Code cannot run code tasks here yet. Only Codex and local models through Ollama can.
+- Claude Code as the worker for a code task is not yet verified with the real service; so far it is covered only by tests with a stand-in.
 - Passing tests and a model's review do not prove that a change is correct. The decision is yours.
 - Agentenda limits the number of requests and the time, not the money spent.
 - The app was tested on one physical Mac.
 
 ## Your data
 
-Projects, tasks and history are stored in a local SQLite database, which is not encrypted. The server accepts connections only from your Mac. With cloud Codex, the approved request and the files it reads go to the provider under its own terms.
+Projects, tasks and history are stored in a local SQLite database, which is not encrypted. The server accepts connections only from your Mac. With cloud Codex or Claude Code, the approved request and the files it reads go to the provider under its own terms.
 
 Agentenda is meant for one user and does not protect you from other programs running under your account. Do not expose it through tunnels or a reverse proxy. Details: [Security](SECURITY.md) and [Architecture](ARCHITECTURE.md).
 

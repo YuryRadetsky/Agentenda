@@ -126,6 +126,8 @@ def authorize(store, storage, jid, brief, timeout, max_edits, expected, discover
     local = approved['editor']['manifest'].get('local_model')
     if local:
         state['local_model'] = local['name']
+    if approved['editor']['manifest'].get('agent'):
+        state['agent'] = approved['editor']['manifest']['agent']
     # Keep full authorization private. The status/graph contain only the
     # fingerprint and bounded evidence, never the source prompt or raw logs.
     tests.save(path.with_name('route.approval.json'), plan)
@@ -247,6 +249,7 @@ def execute(store, storage, jid, brief, timeout, max_edits, expected,
     source = record['plan']['manifest']['repository']
     initial_context = worktrees.digest(context)
     provider = approved['editor']['manifest']['identity']
+    sandbox = approved['editor']['manifest'].get('sandbox_identity', provider)   # Codex runs the tests even for Claude
     path, claim = paths(storage, jid)
     # The caller that exclusively reserved the approval is the only worker
     # permitted to consume it. Check the persisted grant and status again.
@@ -267,7 +270,10 @@ def execute(store, storage, jid, brief, timeout, max_edits, expected,
                 raise ValueError('Project removed from registry')
         if worktrees.preview(source)['fingerprint'] != approved['snapshot_fingerprint']:
             raise ValueError('Source snapshot changed')
-        if discovery('codex')['identity'] != provider:
+        cli = discovery('codex')
+        worker = cli.get('claude') or cli
+        if (cli['identity'] != sandbox or worker['identity'] != provider
+                or worker is not cli and worker['auth_profile'] != approved['editor']['manifest']['auth_profile']):
             raise ValueError('Provider executable changed')
     def reserve():
         if state['reserved_model_calls'] >= state['max_model_calls']:
@@ -332,7 +338,7 @@ def execute(store, storage, jid, brief, timeout, max_edits, expected,
             qm = check_plan['manifest']
             actual = [{'kind': t['manifest']['kind'], 'command': t['manifest']['command'],
                        'tool_identity': t['manifest']['tool_identity']} for t in qm['tests']]
-            if actual != approved['test_commands'] or any(t['manifest']['sandbox_identity'] != provider for t in qm['tests']) or qm['reviewer']['manifest']['identity'] != provider:
+            if actual != approved['test_commands'] or any(t['manifest']['sandbox_identity'] != sandbox for t in qm['tests']) or qm['reviewer']['manifest']['identity'] != provider:
                 raise ValueError('Detected test commands or provider changed; separate approval required')
             state['stage'] = 'checking'
             save()
