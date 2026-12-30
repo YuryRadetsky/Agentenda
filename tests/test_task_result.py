@@ -1,4 +1,5 @@
 """The owner reviews, accepts, rejects or closes a code task from one screen."""
+import os
 import threading
 import time
 import unittest
@@ -73,6 +74,16 @@ class TaskResultTests(start_tests.TaskStartTests):
         self.assertFalse(self.result()['closed'])
         self.assertTrue(self.web.action('task-accept', {'id': result['id'], 'expected': ''})['complete'])
         self.assertTrue(self.result()['closed'])
+
+    def test_resaved_but_unchanged_file_does_not_block_acceptance(self):
+        self.run_task(first_fail=False)
+        os.utime(self.source / 'main.py', (1_600_000_000, 1_600_000_000))   # also a copied or restored project
+        index = (self.source / '.git' / 'index').read_bytes()
+        result = self.result()
+        self.assertIsNone(result['blocked'])
+        self.assertEqual((self.source / '.git' / 'index').read_bytes(), index)   # looking changes nothing
+        self.assertTrue(self.web.action('task-accept', {'id': result['id'], 'expected': result['expected']})['complete'])
+        self.assertEqual((self.source / 'main.py').read_text(), 'value = 2\n')
 
     def test_reject_keeps_the_project_and_the_history(self):
         result = self.run_task()

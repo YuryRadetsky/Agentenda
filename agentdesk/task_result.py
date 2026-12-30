@@ -35,7 +35,7 @@ def preview(web,route_id):
     run_id,route=load(web,route_id);store,storage=web.store,web.storage
     attempts=route.get('attempts') or [];last=attempts[-1] if attempts else {}
     job=route.get('final_job_id') or route.get('current_job_id') or route_id
-    result={'id':route_id,'run_id':run_id,'job_id':job,'status':route['status'],'stage':route.get('stage'),'error':route.get('error'),
+    result={'id':route_id,'run_id':run_id,'job_id':job,'status':route['status'],'stage':route.get('stage'),'local_model':route.get('local_model'),'error':route.get('error'),
             'attempts':len(attempts),'requests':route.get('reserved_model_calls',0),'checks':last.get('checks',[]),
             'changes':[],'patch':None,'patch_truncated':False,'review':None,'expected':None,'blocked':None,
             'closed':not open_tasks(store,run_id),'touched':touched(store,storage,run_id)}

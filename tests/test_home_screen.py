@@ -31,7 +31,7 @@ class HomeScreenTests(unittest.TestCase):
     def test_every_refusal_explained_on_screen_is_a_real_server_message(self):
         parts = self.node('const DeskI18n={t:x=>x};' + section('const startReasons=[', 'function startReason(')
                           + section('const resultReasons=[', 'function resultReason(')
-                          + 'console.log(JSON.stringify([...startReasons,...resultReasons].map(x=>x[0])))')
+                          + 'console.log(JSON.stringify([...startReasons,...resultReasons,...localReasons].map(x=>x[0])))')
         server = ''.join(p.read_text() for p in APP.parents[1].glob('*.py'))
         self.assertEqual([p for p in parts if p not in server], [])
 

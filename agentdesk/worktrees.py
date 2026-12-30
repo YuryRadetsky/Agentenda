@@ -32,7 +32,7 @@ def git(cwd,*args,index=None,input_bytes=None,allowed_codes=(0,),work_tree=None)
     base=[GIT,'-c','core.hooksPath='+os.devnull,'-c','core.fsmonitor=false','-c','core.attributesFile='+os.devnull,
           '-c','protocol.file.allow=always','-c','submodule.recurse=false']
     if work_tree is not None:base.append('--work-tree='+str(work_tree))
-    if args and args[0] in ('status','add','apply','diff','worktree','commit','fetch','ls-files','checkout-index'):
+    if args and args[0] in ('status','add','apply','diff','worktree','commit','fetch','ls-files','checkout-index','update-index'):
         # Git filters and included configuration can run local executables
         # during status, staging and checkout. Reject these before touching
         # the source/index, outside the provider sandbox.
@@ -230,8 +230,15 @@ def apply_preview(storage,jid,expected):
         return {'ready':False,'reason':'source_commit_changed','merged':False}
     if git(source,'status','--porcelain=v1','--untracked-files=normal'):
         return {'ready':False,'reason':'source_checkout_dirty','merged':False}
-    try:git(source,'apply','--check','--index','-',input_bytes=patch)
-    except ValueError:return {'ready':False,'reason':'patch_conflict','merged':False}
+    # Git also compares file times, so an unchanged file saved again looks modified
+    # until the index is refreshed. Do that on a copy: a preview changes nothing.
+    index=source/git(source,'rev-parse','--git-path','index').decode().strip()
+    try:
+        with tempfile.TemporaryDirectory(prefix='agentdesk-index-') as tmp:
+            copy=Path(tmp)/'index';shutil.copyfile(index,copy)
+            git(source,'update-index','-q','--refresh',index=copy,allowed_codes=(0,1))
+            git(source,'apply','--check','--index','-',input_bytes=patch,index=copy)
+    except (ValueError,OSError):return {'ready':False,'reason':'patch_conflict','merged':False}
     return {'ready':True,'reason':'patch_check_passed','sha256':expected,'base':result['base'],'merged':False}
 
 

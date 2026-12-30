@@ -61,6 +61,7 @@ def apply(store,storage,jid,sha,note,allow_unverified,expected):
         if not check['ready']:raise ValueError('Source changed immediately before application')
         # --index checks working tree and index preimages, and applies both
         # atomically unless the underlying Git operation fails. Never use --reject.
+        git(source,'update-index','-q','--refresh',allowed_codes=(0,1))
         git(source,'apply','--index','-',input_bytes=patch)
         staged=git(source,'diff','--cached','--binary','--full-index','--no-ext-diff','--no-textconv','--no-renames',m['base'])
         same_head=git(source,'rev-parse','HEAD').decode().strip()==m['base']

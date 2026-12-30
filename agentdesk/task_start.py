@@ -7,9 +7,10 @@ checks after the copy is made.
 from __future__ import annotations
 import hashlib,shutil,tempfile,uuid
 from pathlib import Path
-from . import orchestration,worktree_bindings as bindings,worktree_route,worktree_runner,worktree_tests,worktrees
+from . import local_model,orchestration,worktree_bindings as bindings,worktree_route,worktree_runner,worktree_tests,worktrees
 
 TIMEOUT=300
+LOCAL_TIMEOUT=600   # a model on this Mac is slower
 MAX_EDITS=2
 
 
@@ -53,7 +54,8 @@ def test_commands(source,manifest):
         return worktree_tests.detect(root)
 
 
-def preview(store,storage,discovery,fields,request_id=None):
+def preview(store,storage,discovery,fields,request_id=None,model=None):
+    discovery=local_model.discovery(discovery,model);timeout=LOCAL_TIMEOUT if model else TIMEOUT
     request_id=request_id or uuid.uuid4().hex
     if not isinstance(request_id,str) or not worktrees.JOB.fullmatch(request_id):raise ValueError('Invalid launch request')
     with store.connection() as conn:
@@ -65,9 +67,9 @@ def preview(store,storage,discovery,fields,request_id=None):
     commands=test_commands(source,manifest)
     if not commands:raise ValueError('No supported offline tests on the approved baseline; use manual execution')
     storage=Path(storage).expanduser().resolve()
-    editor=worktree_runner.editor_plan(request_id,storage/request_id/'workspace',snapshot,brief_of(plan),TIMEOUT,discovery('codex'),context)
-    route=worktree_route.route_plan(request_id,snapshot,editor,commands,MAX_EDITS,TIMEOUT)
-    return route|{'request_id':request_id,'goal':plan['goal'],'constraints':plan['constraints'],'project_id':plan['project_id'],
+    editor=worktree_runner.editor_plan(request_id,storage/request_id/'workspace',snapshot,brief_of(plan),timeout,discovery('codex'),context)
+    route=worktree_route.route_plan(request_id,snapshot,editor,commands,MAX_EDITS,timeout)
+    return route|{'request_id':request_id,'local_model':model,'timeout':timeout,'goal':plan['goal'],'constraints':plan['constraints'],'project_id':plan['project_id'],
                   'project_name':plan['project_name'],'role':context['role'],'model':context['model'],
                   'files':manifest['files'],'commit':manifest['commit'],'snapshot_fingerprint':snapshot['fingerprint'],'source':str(source),
                   'brief':brief_of(plan),'tests':[c['label'] for c in commands]}
@@ -78,9 +80,9 @@ def existing(store,request_id):
         return conn.execute('SELECT 1 FROM runs WHERE id=?',(identity(request_id,'run'),)).fetchone() is not None
 
 
-def prepare(store,storage,discovery,fields,request_id,expected):
+def prepare(store,storage,discovery,fields,request_id,expected,model=None):
     """Create the approved copy and its task; the provider is not contacted here."""
-    plan=preview(store,storage,discovery,fields,request_id)
+    plan=preview(store,storage,discovery,fields,request_id,model)
     if plan['fingerprint']!=expected:raise ValueError('Launch plan changed; review it again')
     record=worktrees.prepare(plan['source'],plan['snapshot_fingerprint'],storage,job_id=request_id)
     try:
@@ -107,7 +109,7 @@ def abandon(store,request_id):
 
 
 def start(web,body):
-    fields={k:body[k] for k in ('project_id','goal','kind','constraints')};request_id=body['request_id'];expected=body['expected']
+    fields={k:body[k] for k in ('project_id','goal','kind','constraints')};request_id=body['request_id'];expected=body['expected'];model=body.get('local_model')
     if not isinstance(request_id,str) or not worktrees.JOB.fullmatch(request_id):raise ValueError('Invalid launch request')
     run={'id':request_id,'run_id':identity(request_id,'run')}
     with web.lock:
@@ -116,9 +118,9 @@ def start(web,body):
             if state['status']=='not_started':raise ValueError('Launch was refused or interrupted; review it again')
             return state|run
         if web.thread and web.thread.is_alive():raise ValueError('An isolated execution is already active')
-        plan=prepare(web.store,web.storage,web.discovery,fields,request_id,expected)
+        plan=prepare(web.store,web.storage,web.discovery,fields,request_id,expected,model)
         try:
-            launched=web._action('route-run',{'id':request_id,'brief':plan['brief'],'timeout':TIMEOUT,'max_edits':MAX_EDITS,'expected':expected})
+            launched=web._action('route-run',{'id':request_id,'brief':plan['brief'],'timeout':plan['timeout'],'max_edits':MAX_EDITS,'expected':expected},local_model.discovery(web.discovery,model))
         except BaseException:
             if not worktree_route.paths(web.storage,request_id)[1].exists():abandon(web.store,request_id)
             raise

@@ -4,7 +4,7 @@ The initial adapter is text-only. Provider sandboxing is not an OS-level proof t
 all local reads are impossible; never use this for unsupervised repository work.
 """
 from __future__ import annotations
-import json, math, os, re, shutil, signal, stat, subprocess, sys, tempfile, time
+import contextlib, json, math, os, re, shutil, signal, stat, subprocess, sys, tempfile, time
 from pathlib import Path
 from .handoff import CREDENTIAL
 
@@ -108,6 +108,27 @@ def command(provider,identity,model):
     return args
 
 
+def codex_command(cli,model):
+    local=cli.get('local_model')
+    args=command('codex',cli['identity'],local['name'] if local else model)
+    if local:args[-1:-1]=['--oss','--local-provider','ollama']
+    return args
+
+
+@contextlib.contextmanager
+def codex_environment(local,parent):
+    """A local model gets an empty profile, so no signed-in account can be used."""
+    if not local:
+        yield environment();return
+    with tempfile.TemporaryDirectory(prefix='codex-home-',dir=parent,ignore_cleanup_errors=True) as home:
+        yield environment()|{'CODEX_HOME':home}
+
+
+def warning(item):
+    # Codex reports missing metadata for a local model this way.
+    return isinstance(item,dict) and item.get('type')=='error' and item.get('severity')=='warning'
+
+
 def usage(value):
     if not isinstance(value,dict):return {}
     result={}
@@ -135,6 +156,7 @@ def parse_output(provider,raw):
             if typ=='turn.completed':completed+=1;u=usage(item.get('usage'))
             if typ in ('item.started','item.updated','item.completed'):
                 payload=item.get('item')
+                if warning(payload):continue
                 if not isinstance(payload,dict) or payload.get('type') not in ('agent_message','reasoning'):raise ValueError('Unexpected Codex tool or item; result not accepted')
                 if typ=='item.completed' and payload['type']=='agent_message':result=payload.get('text')
         if started!=1 or completed!=1:raise ValueError('Codex did not complete exactly one turn')

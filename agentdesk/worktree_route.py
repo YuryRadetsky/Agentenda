@@ -123,6 +123,9 @@ def authorize(store, storage, jid, brief, timeout, max_edits, expected, discover
              'max_model_calls': approved['max_model_calls'], 'reserved_model_calls': 0,
              'expires_at': time.time() + approved['timeout_seconds'],
              'started_at': time.time(), 'automatic_adoption': False}
+    local = approved['editor']['manifest'].get('local_model')
+    if local:
+        state['local_model'] = local['name']
     # Keep full authorization private. The status/graph contain only the
     # fingerprint and bounded evidence, never the source prompt or raw logs.
     tests.save(path.with_name('route.approval.json'), plan)
@@ -187,7 +190,7 @@ def route_plan(jid, baseline, editor, options, max_edits, timeout):
                 'base': baseline['manifest']['commit'], 'editor': editor,
                 'test_commands': commands, 'protected_harness': protected_harness(baseline['manifest']['files']), 'max_edits': max_edits,
                 'max_model_calls': max_edits + 1,
-                'timeout_seconds': max_edits * (timeout + tests.TIMEOUT * len(commands)) + 150,
+                'timeout_seconds': max_edits * (timeout + tests.TIMEOUT * len(commands)) + reviewer.time_limit(editor['manifest'].get('local_model')) + 30,
                 'repair_policy': 'verified_nonzero_test_exit_only_fresh_original_snapshot',
                 'repair_context': 'only_failed_command_id_and_exit_code_no_raw_logs_or_previous_diff',
                 'review_policy': 'one_bounded_generated_text_diff_after_all_tests_pass',
@@ -287,7 +290,7 @@ def execute(store, storage, jid, brief, timeout, max_edits, expected,
             if index == 0 and edit['fingerprint'] != approved['editor']['fingerprint']:
                 raise ValueError('Initial editor plan changed')
             state['current_job_id'] = current_id
-            attempt = {'job_id': current_id, 'number': index + 1, 'edit_status': 'running', 'model': context['model'] if context else 'inherit', 'checks': []}
+            attempt = {'job_id': current_id, 'number': index + 1, 'edit_status': 'running', 'model': state.get('local_model') or (context['model'] if context else 'inherit'), 'checks': []}
             state['attempts'].append(attempt)
             state['stage'] = 'editing' if index == 0 else 'repairing'
             save()
@@ -347,7 +350,7 @@ def execute(store, storage, jid, brief, timeout, max_edits, expected,
                 state['reserved_model_calls'] -= 1
             attempt['checks'] = receipt['steps']
             attempt['review_requested'] = receipt['review_requested']
-            if receipt['review_requested']: attempt['review_model'] = 'inherit'
+            if receipt['review_requested']: attempt['review_model'] = state.get('local_model') or 'inherit'
             if receipt['review_requested']:
                 try: attempt['review_usage'] = usage(reviewer.status(storage, current_id, sha).get('usage'))
                 except (ValueError, OSError): attempt['review_usage'] = {}

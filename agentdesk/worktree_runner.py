@@ -3,7 +3,7 @@ from __future__ import annotations
 import json, os, signal, subprocess, tempfile, time, uuid, sys
 from pathlib import Path
 from .safe_io import read_object,isolated_module
-from .provider_transport import discover,command,binary_identity,environment,usage,MAX_TRACE,diagnose,Diagnostic
+from .provider_transport import discover,codex_command,codex_environment,warning,binary_identity,usage,MAX_TRACE,diagnose,Diagnostic
 from .handoff import CREDENTIAL
 from .worktrees import digest,load,git,inspect
 
@@ -28,7 +28,7 @@ def preview_run(storage,jid,brief,timeout=300,discovery=discover,context=None,*,
 
 def editor_plan(jid,work,snapshot,brief,timeout,cli,context):
     check_request(brief,timeout)
-    args=command('codex',cli['identity'],context['model'] if context else 'inherit')
+    args=codex_command(cli,context['model'] if context else 'inherit')
     args[args.index('read-only')]='workspace-write'
     # The text-only adapter disables tools. For this explicitly approved mode,
     # allow the ordinary workspace shell but retain all other feature controls.
@@ -46,6 +46,7 @@ def editor_plan(jid,work,snapshot,brief,timeout,cli,context):
               'workspace':str(work),'workflow_context_digest':digest(context) if context else None,'identity':cli['identity'],'version':cli['version'],'args':args,'prompt':prompt,
               'timeout_seconds':timeout,'network':False,'original_metadata_shared':False,'automatic_merge':False,
               'cost_notice':'One Codex request may consume signed-in usage; no guaranteed monetary cap. No retries.'}
+    if cli.get('local_model'):manifest.update(local_model=cli['local_model'],cost_notice='The model runs on this Mac through Ollama. No account usage. No retries.')
     return {'manifest':manifest,'fingerprint':digest(manifest)}
 
 
@@ -57,7 +58,9 @@ def read_events(raw):
         t=item['type'];started+=t=='turn.started';completed+=t=='turn.completed';failed|=t in ('error','turn.failed')
         if t=='turn.completed':u=usage(item.get('usage'))
         if t=='item.completed':
-            v=item.get('item',{});kind=v.get('type') if isinstance(v,dict) else None
+            v=item.get('item',{})
+            if warning(v):continue
+            kind=v.get('type') if isinstance(v,dict) else None
             if kind in ('agent_message','reasoning','command_execution','file_change','todo_list'):types[kind]=types.get(kind,0)+1
             else:raise ValueError('Unexpected Codex event type')
     return {'completed':started==1 and completed==1 and not failed,'event_counts':types,'usage':u}
@@ -156,7 +159,7 @@ def execute(storage,jid,brief,expected,timeout=300,discovery=discover,stop_event
     if expected!=plan['fingerprint']:raise ValueError('Execution plan changed; review it before approving')
     record,job,work=load(storage,jid)
     if binary_identity(m['identity']['path'])!=m['identity']:raise ValueError('Provider executable changed since preview')
-    state={'status':'running','plan_fingerprint':expected,'started_at':time.time(),'heartbeat':time.time(),'verified':False,'merged':False,'requested_model':context['model'] if context else 'inherit','progress':progress_from(b'')}
+    state={'status':'running','plan_fingerprint':expected,'started_at':time.time(),'heartbeat':time.time(),'verified':False,'merged':False,'requested_model':m['local_model']['name'] if m.get('local_model') else context['model'] if context else 'inherit','progress':progress_from(b'')}
     # Exclusive durable claim; even a crashed attempt must not be retried.
     try:
         fd=os.open(job/'execution.claim',os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600);os.close(fd)
@@ -165,13 +168,13 @@ def execute(storage,jid,brief,expected,timeout=300,discovery=discover,stop_event
     child=None;started=time.monotonic();last_progress=started
     try:
         if stop_event is not None and stop_event.is_set() or guard is not None and not guard():raise KeyboardInterrupt
-        with tempfile.TemporaryFile(dir=job) as stdin,tempfile.TemporaryFile(dir=job) as stdout,tempfile.TemporaryFile(dir=job) as stderr:
+        with codex_environment(m.get('local_model'),job) as env,tempfile.TemporaryFile(dir=job) as stdin,tempfile.TemporaryFile(dir=job) as stdout,tempfile.TemporaryFile(dir=job) as stderr:
             stdin.write(m['prompt'].encode());stdin.seek(0)
             supervised=[*isolated_module('agentdesk.worktree_supervisor'),str(os.getpid()),str(timeout),str(job/'supervisor.json'),*m['args']]
-            child=subprocess.Popen(supervised,cwd=work,env=environment(),stdin=stdin,stdout=stdout,stderr=stderr,start_new_session=True)
+            child=subprocess.Popen(supervised,cwd=work,env=env,stdin=stdin,stdout=stdout,stderr=stderr,start_new_session=True)
             state.update(supervisor_pgid=child.pid,boot_session=boot_session());save_state(job,state)
             while child.poll() is None:
-                if (job/'cancel.requested').exists() or stop_event is not None and stop_event.is_set() or guard is not None and not guard():raise KeyboardInterrupt
+                if (job/'cancel.requested').exists() or stop_event is not None and stop_event.is_set() or guard is not None and not guard():stop_child(child);raise KeyboardInterrupt
                 if time.monotonic()-last_progress>=1:
                     size=min(os.fstat(stdout.fileno()).st_size,MAX_TRACE);raw=os.pread(stdout.fileno(),size,0)
                     state.update(heartbeat=time.time(),elapsed_seconds=round(time.monotonic()-started,2),progress=progress_from(raw));save_state(job,state);last_progress=time.monotonic()

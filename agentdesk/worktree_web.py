@@ -6,7 +6,7 @@ import threading
 from pathlib import Path
 from . import worktrees,worktree_runner,worktree_bindings as bindings,worktree_reviewer,worktree_tests,worktree_adoption
 from .provider_transport import discover
-from . import quality_pipeline, worktree_route, task_start, task_result
+from . import quality_pipeline, worktree_route, task_start, task_result, local_model
 from .safe_io import read_object
 
 class WorktreeWeb:
@@ -147,7 +147,8 @@ class WorktreeWeb:
             if action==status and set(body)==fields-{'brief','timeout'}:
                 with self.lock:return self.approved_status(self.approval_path(kind,body),status,body)
         return self._action(action,body)
-    def _action(self,action,body):
+    def _action(self,action,body,discovery=None):
+        discovery=discovery or self.discovery   # an approved local model stays with its route
         if action=='projects' and not body:return {'projects':self.projects(),'jobs':self.jobs()}
         if action=='record-task-result' and set(body) in ({'id','report'},{'id','report','complete_quality'}):
             self.record(body['id']);return worktree_adoption.record_task_result(self.store,self.storage,body['id'],body['report'],body.get('complete_quality',False))
@@ -192,7 +193,7 @@ class WorktreeWeb:
                         repeated.update(status='interrupted_unknown',error='Route not managed by this process; inspect individual receipts')
                     return repeated|{'id':jid}
                 if self.thread and self.thread.is_alive():raise ValueError('An isolated execution is already active')
-                launch=worktree_route.authorize(self.store,self.storage,jid,body['brief'],body['timeout'],body['max_edits'],body['expected'],self.discovery)
+                launch=worktree_route.authorize(self.store,self.storage,jid,body['brief'],body['timeout'],body['max_edits'],body['expected'],discovery)
                 if launch is None:
                     result=worktree_route.status(self.storage,jid)
                     if result['status'] in ('starting','running'):result.update(status='interrupted_unknown',error='Route not managed by this process; inspect individual receipts')
@@ -201,7 +202,7 @@ class WorktreeWeb:
                 def on_attempt(attempt_id):
                     with self.lock:self.active=attempt_id
                 def worker():
-                    try:worktree_route.execute(self.store,self.storage,jid,body['brief'],body['timeout'],body['max_edits'],body['expected'],self.discovery,self.stop_event,on_attempt,launch=launch)
+                    try:worktree_route.execute(self.store,self.storage,jid,body['brief'],body['timeout'],body['max_edits'],body['expected'],discovery,self.stop_event,on_attempt,launch=launch)
                     except (ValueError,OSError):
                         with self.lock:self.start_errors[key]='Route could not start; review a fresh plan'
                     finally:
@@ -321,10 +322,11 @@ class WorktreeWeb:
                 run=conn.execute('SELECT title,snapshot,workflow_id FROM runs WHERE id=?',(task['run_id'],)).fetchone();goal=json.loads(run['snapshot']).get('orchestration') or {}
                 brief='\n'.join(x for x in (goal.get('goal') or run['title'],spec['title'],spec['deliverable'],('Ограничения: '+goal['constraints']) if goal.get('constraints') else '') if x)[:1600]
                 return {'task_id':task['id'],'run_id':task['run_id'],'title':spec['title'],'deliverable':spec['deliverable'],'brief':brief,'generated':bool(goal) or run['workflow_id']=='general-development','goal':goal.get('goal') or run['title'],'constraints':goal.get('constraints') or '', 'roles':roles,'project':info['project'],'task_epoch':epoch}
-        if action=='task-start-preview' and set(body)=={'project_id','goal','kind','constraints'}:
+        if action=='local-models' and not body:return local_model.available()
+        if action=='task-start-preview' and set(body)-{'local_model'}=={'project_id','goal','kind','constraints'}:
             if self.thread and self.thread.is_alive():raise ValueError('An isolated execution is already active')
-            return task_start.preview(self.store,self.storage,self.discovery,body)
-        if action=='task-start' and set(body)=={'project_id','goal','kind','constraints','request_id','expected'}:return task_start.start(self,body)
+            return task_start.preview(self.store,self.storage,self.discovery,{k:v for k,v in body.items() if k!='local_model'},model=body.get('local_model'))
+        if action=='task-start' and set(body)-{'local_model'}=={'project_id','goal','kind','constraints','request_id','expected'}:return task_start.start(self,body)
         if action=='task-result' and set(body)=={'id'}:return task_result.preview(self,body['id'])
         if action=='task-reject' and set(body) in ({'id'},{'id','touched'}):return task_result.reject(self,body['id'],body.get('touched',False))
         if action=='task-accept' and set(body)=={'id','expected'}:return task_result.accept(self,body['id'],body['expected'])

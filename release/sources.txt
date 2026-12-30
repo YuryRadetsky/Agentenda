@@ -24,6 +24,7 @@ agentdesk/lifecycle.py
 agentdesk/live.py
 agentdesk/local_execution.py
 agentdesk/local_inference.py
+agentdesk/local_model.py
 agentdesk/local_planner.py
 agentdesk/managed_live.py
 agentdesk/mcp_adapter.py
@@ -107,6 +108,7 @@ tests/test_lifecycle.py
 tests/test_live.py
 tests/test_local_adoption.py
 tests/test_local_execution.py
+tests/test_local_model.py
 tests/test_managed_live.py
 tests/test_mcp_adapter.py
 tests/test_orchestration.py

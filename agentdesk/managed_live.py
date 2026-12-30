@@ -169,7 +169,8 @@ def _checks(fd, now, *, historical=False):
                     data = {}
                 elif status == 'running':
                     age = _age(state.get('started_at'), now)
-                    if age is None or age > CHECK_AGE:
+                    limit = state.get('timeout_seconds')
+                    if age is None or age > (limit + 15 if type(limit) is int and 0 < limit <= 300 else CHECK_AGE):
                         status = 'interrupted_unknown'
                 elif status not in ({'reviewed', 'failed', 'cancelled', 'stale', 'interrupted_unknown'}
                                     if review else {'passed', 'failed', 'failed_to_verify', 'cancelled', 'stale', 'interrupted_unknown'}):
@@ -379,7 +380,7 @@ def _text_jobs(conn, now, *, run_id=None):
 
 def _route(fd, jid, now, active_route):
     """Read only bounded receipt fields. Candidate verification stays in worktrees."""
-    from .provider_transport import usage
+    from .provider_transport import MODEL_NAME, usage
     try:
         r = _json(fd, 'route.json')
         if r is None:
@@ -401,7 +402,9 @@ def _route(fd, jid, now, active_route):
         current = r.get('current_job_id')
         if not isinstance(current, str) or not worktrees.JOB.fullmatch(current):
             current = None
-        return {'stage': r['stage'], 'status': status, 'reserved': used, 'limit': limit, 'job_id': current,
+        local = r.get('local_model')
+        return {'local_model': local if isinstance(local, str) and MODEL_NAME.fullmatch(local) else None,
+                'stage': r['stage'], 'status': status, 'reserved': used, 'limit': limit, 'job_id': current,
                 'seconds_left': int(max(0, deadline-now)) if status == 'running' else None,
                 'tokens': {k: sum(x[k] for x in reports if k in x)
                            for k in ('input_tokens','output_tokens','cached_input_tokens')
