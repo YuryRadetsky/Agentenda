@@ -106,6 +106,18 @@ class WorktreeTests(unittest.TestCase):
         while time.monotonic()<deadline and not marker.exists():time.sleep(.05)
         self.assertTrue(marker.exists());self.assertEqual(json.loads(marker.read_text())['reason'],'controller_lost');time.sleep(.15);count=ticks.stat().st_size;time.sleep(.4);self.assertEqual(ticks.stat().st_size,count)
 
+    def test_watchdog_report_is_never_visible_half_written(self):
+        from unittest.mock import patch
+        from agentdesk import worktree_supervisor as supervisor
+        folder=self.root/'report';folder.mkdir();report=folder/'supervisor.json';seen=[]
+        real=json.dump
+        def dump(*args,**kwargs):seen.append(report.exists());return real(*args,**kwargs)
+        with patch.object(supervisor.json,'dump',side_effect=dump):supervisor.marker(report,'deadline')
+        self.assertEqual(seen,[False]);self.assertEqual(json.loads(report.read_text())['reason'],'deadline')
+        supervisor.marker(report,'supervisor_exit')                                   # the first reason stays
+        self.assertEqual(json.loads(report.read_text())['reason'],'deadline')
+        self.assertEqual([x.name for x in folder.iterdir()],['supervisor.json'])
+
     def test_patch_export_and_source_compatibility_without_writes(self):
         from agentdesk.worktrees import export_patch,apply_preview
         p=preview(str(self.source));j=prepare(str(self.source),p['fingerprint'],self.storage);work=pathlib.Path(j['workspace']);(work/'main.py').write_text('value = 8\n');(work/'binary.bin').write_bytes(b'\x00\x01\xff');r=inspect(self.storage,j['id']);sha=r['patch_sha256'];self.assertEqual(r['binary_files'],['binary.bin']);self.assertEqual(r['checks']['whitespace'],'passed');self.assertEqual(r['checks']['build_tests'],'not_verified');exported=export_patch(self.storage,j['id'],sha);self.assertEqual(exported['sha256'],sha);self.assertTrue(pathlib.Path(exported['path']).is_file());self.assertTrue(apply_preview(self.storage,j['id'],sha)['ready']);self.assertEqual((self.source/'main.py').read_text(),'value = 1\n');self.assertFalse((self.source/'binary.bin').exists());self.assertEqual(git(self.source,'status','--porcelain=v1'),b'')
