@@ -81,6 +81,26 @@ class ClaudeCodeTests(start_tests.TaskStartTests):
         self.assertTrue(self.web.action('task-accept', {'id': result['id'], 'expected': result['expected']})['complete'])
         self.assertEqual((self.source / 'main.py').read_text(), 'value = 2\n')
 
+    def test_readiness_exposes_only_preliminary_data_until_signed_in(self):
+        copies = sorted(self.storage.iterdir())
+        self.make_claude(signed_in=False)
+        blocked = self.web.action('task-start-readiness', self.fields)
+        self.assertIn('Claude Code is not signed in', blocked['blocked'])
+        self.assertEqual(blocked['files'], ['main.py', 'tests/test_value.py'])
+        self.assertEqual(blocked['limits']['max_model_calls'], 3)
+        self.assertIn('unittest', blocked['commands'][0])
+        for key in ('manifest', 'fingerprint', 'request_id', 'brief'):
+            self.assertNotIn(key, blocked)
+        self.make_claude(signed_in=True)
+        ready = self.web.action('task-start-readiness', self.fields)
+        self.assertNotIn('blocked', ready)
+        self.assertEqual(ready['limits'], blocked['limits'])
+        self.assertIn(self.GOAL, ready['manifest']['editor']['manifest']['prompt'])
+        self.assertEqual(self.rows('runs'), [])
+        self.assertEqual(sorted(self.storage.iterdir()), copies)
+        self.assertFalse(self.calls.exists())
+        self.assertFalse(self.seen.exists())
+
     def test_missing_or_signed_out_claude_is_refused_before_anything_exists(self):
         self.make_claude(signed_in=False)
         with self.assertRaisesRegex(ValueError, 'not signed in; run: claude auth login'):

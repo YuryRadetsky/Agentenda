@@ -100,7 +100,7 @@ class HomeScreenTests(unittest.TestCase):
         const document=Object.assign(new EventTarget(),{activeElement:null}),modal=Object.assign(new EventTarget(),{open:false}),drawn=[],seen=[];
         const previous={contains:()=>false,replaceWith:next=>drawn.push(next)},content={firstElementChild:previous};
         const $=id=>id==="#modal"?modal:content;let data={},stateFingerprint="s",lastLiveFingerprint="l",page="live",tick=0;
-        const [overview,agents,projects,workflows,activity,settings,sessions,review]=Array(8).fill(()=>0),live=()=>++tick;
+        const [overview,agents,projects,workflows,activity,settings,sessions,review,launch]=Array(9).fill(()=>0),live=()=>++tick;
         const fire=(type,extra={})=>document.dispatchEvent(Object.assign(new Event(type),{button:0},extra));
         const wait=()=>new Promise(done=>setTimeout(done,200));
         ''' + section('let viewPressed=false', 'let revealTeam=false;') + '''
@@ -210,6 +210,16 @@ class HomeScreenTests(unittest.TestCase):
             const rows=[{action:seen,session_id:'a'},{action:seen,session_id:'b'},{action:seen,session_id:'x'},{action:'done',session_id:'c'},{action:seen,session_id:'c'}];
             console.log(JSON.stringify([historyWorks(rows,works).map(w=>w&&w.session_id),historyWorks(rows,null).length]))""")
         self.assertEqual(found, [['b', None, None, None, 'c'], 5])
+
+    def test_launch_requires_a_current_approval_and_never_uses_preliminary_data(self):
+        decisions = self.node(section('function launchReady(', 'async function confirmLaunch(') + """
+            const ready={request_id:"id",fingerprint:"approved",manifest:{}};
+            console.log(JSON.stringify([
+                launchReady({plan:ready}),launchReady({plan:{...ready,blocked:"signed out"}}),
+                launchReady({plan:{files:["file.py"],limits:{max_model_calls:3}}}),
+                launchReady({plan:ready,checking:true}),launchReady({plan:ready,saving:true})
+            ]))""")
+        self.assertEqual(decisions, [True, False, False, False, False])
 
     def test_review_groups_diffs_by_file_and_counts_only_hunk_lines(self):
         diff = ("diff --git a/main.py b/main.py\n--- a/main.py\n+++ b/main.py\n"

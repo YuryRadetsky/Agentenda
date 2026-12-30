@@ -323,9 +323,12 @@ class WorktreeWeb:
                 brief='\n'.join(x for x in (goal.get('goal') or run['title'],spec['title'],spec['deliverable'],('Ограничения: '+goal['constraints']) if goal.get('constraints') else '') if x)[:1600]
                 return {'task_id':task['id'],'run_id':task['run_id'],'title':spec['title'],'deliverable':spec['deliverable'],'brief':brief,'generated':bool(goal) or run['workflow_id']=='general-development','goal':goal.get('goal') or run['title'],'constraints':goal.get('constraints') or '', 'roles':roles,'project':info['project'],'task_epoch':epoch}
         if action=='local-models' and not body:return local_model.available()
-        if action=='task-start-preview' and set(body)-{'local_model','agent'}=={'project_id','goal','kind','constraints'}:
-            if self.thread and self.thread.is_alive():raise ValueError('An isolated execution is already active')
-            return task_start.preview(self.store,self.storage,self.discovery,{k:v for k,v in body.items() if k not in ('local_model','agent')},model=body.get('local_model'),agent=body.get('agent'))
+        if action in ('task-start-preview','task-start-readiness') and set(body)-{'local_model','agent'}=={'project_id','goal','kind','constraints'}:
+            busy=bool(self.thread and self.thread.is_alive())
+            readiness=action=='task-start-readiness'
+            if busy and not readiness:raise ValueError('An isolated execution is already active')
+            return task_start.preview(self.store,self.storage,self.discovery,{k:v for k,v in body.items() if k not in ('local_model','agent')},
+                                      model=body.get('local_model'),agent=body.get('agent'),allow_blocked=readiness,busy=busy)
         if action=='task-start' and set(body)-{'local_model','agent'}=={'project_id','goal','kind','constraints','request_id','expected'}:return task_start.start(self,body)
         if action=='task-result' and set(body)=={'id'}:return task_result.preview(self,body['id'])
         if action=='task-reject' and set(body) in ({'id'},{'id','touched'}):return task_result.reject(self,body['id'],body.get('touched',False))

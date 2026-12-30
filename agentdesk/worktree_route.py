@@ -182,6 +182,11 @@ def preview(storage, jid, brief, timeout, max_edits, discovery=discover, context
     return route_plan(jid, baseline, editor, tests.options(storage, jid), max_edits, timeout)
 
 
+def route_limits(command_count, max_edits, timeout, local):
+    return {'max_model_calls': max_edits + 1,
+            'timeout_seconds': max_edits * (timeout + tests.TIMEOUT * command_count) + reviewer.time_limit(local) + 30}
+
+
 def route_plan(jid, baseline, editor, options, max_edits, timeout):
     commands = [{'kind': x['id'], 'command': x['argv'],
                  'tool_identity': binary_identity(x['argv'][0])}
@@ -191,8 +196,7 @@ def route_plan(jid, baseline, editor, options, max_edits, timeout):
     manifest = {'route_id': jid, 'snapshot_fingerprint': baseline['fingerprint'],
                 'base': baseline['manifest']['commit'], 'editor': editor,
                 'test_commands': commands, 'protected_harness': protected_harness(baseline['manifest']['files']), 'max_edits': max_edits,
-                'max_model_calls': max_edits + 1,
-                'timeout_seconds': max_edits * (timeout + tests.TIMEOUT * len(commands)) + reviewer.time_limit(editor['manifest'].get('local_model')) + 30,
+                **route_limits(len(commands), max_edits, timeout, editor['manifest'].get('local_model')),
                 'repair_policy': 'verified_nonzero_test_exit_only_fresh_original_snapshot',
                 'repair_context': 'only_failed_command_id_and_exit_code_no_raw_logs_or_previous_diff',
                 'review_policy': 'one_bounded_generated_text_diff_after_all_tests_pass',

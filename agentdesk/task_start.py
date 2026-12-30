@@ -60,26 +60,35 @@ def test_commands(source,manifest):
         return worktree_tests.detect(root)
 
 
-def preview(store,storage,discovery,fields,request_id=None,model=None,agent=None):
+def preview(store,storage,discovery,fields,request_id=None,model=None,agent=None,*,allow_blocked=False,busy=False):
     discovery=worker(discovery,model,agent);timeout=LOCAL_TIMEOUT if model else TIMEOUT
     request_id=request_id or uuid.uuid4().hex
     if not isinstance(request_id,str) or not worktrees.JOB.fullmatch(request_id):raise ValueError('Invalid launch request')
-    with store.connection() as conn:
-        plan,_,context=create(store,conn,request_id,'preview',fields,agent)
-        conn.rollback()   # nothing exists until the owner approves
-    source=Path(context['project'])
-    if not (source/'.git').exists():raise ValueError('Project folder is not a Git repository')
-    snapshot=worktrees.preview(source);manifest=snapshot['manifest']
-    commands=test_commands(source,manifest)
-    if not commands:raise ValueError('No supported offline tests on the approved baseline; use manual execution')
-    storage=Path(storage).expanduser().resolve();cli=discovery('codex')
-    if agent:claude_code.require_login(cli['claude'])
-    editor=worktree_runner.editor_plan(request_id,storage/request_id/'workspace',snapshot,brief_of(plan),timeout,cli,context)
-    route=worktree_route.route_plan(request_id,snapshot,editor,commands,MAX_EDITS,timeout)
-    return route|{'request_id':request_id,'local_model':model,'agent':agent,'timeout':timeout,'goal':plan['goal'],'constraints':plan['constraints'],'project_id':plan['project_id'],
-                  'project_name':plan['project_name'],'role':context['role'],'model':context['model'],
-                  'files':manifest['files'],'commit':manifest['commit'],'snapshot_fingerprint':snapshot['fingerprint'],'source':str(source),
-                  'brief':brief_of(plan),'tests':[c['label'] for c in commands]}
+    summary={'local_model':model,'agent':agent,'goal':fields['goal'],'constraints':fields['constraints'],'project_id':fields['project_id']}
+    try:
+        with store.connection() as conn:
+            plan,_,context=create(store,conn,request_id,'preview',fields,agent)
+            conn.rollback()   # nothing exists until the owner approves
+        summary.update(goal=plan['goal'],constraints=plan['constraints'],project_name=plan['project_name'])
+        source=Path(context['project'])
+        if not (source/'.git').exists():raise ValueError('Project folder is not a Git repository')
+        snapshot=worktrees.preview(source);manifest=snapshot['manifest']
+        summary.update(files=manifest['files'],commit=manifest['commit'])
+        commands=test_commands(source,manifest)
+        if not commands:raise ValueError('No supported offline tests on the approved baseline; use manual execution')
+        summary.update(tests=[c['label'] for c in commands],commands=[c['argv'] for c in commands],
+                       limits=worktree_route.route_limits(len(commands),MAX_EDITS,timeout,model))
+        if agent=='claude':summary['budget_usd']={'edit':claude_code.EDIT_BUDGET,'review':claude_code.REVIEW_BUDGET}
+        if busy:raise ValueError('An isolated execution is already active')
+        storage=Path(storage).expanduser().resolve();cli=discovery('codex')
+        if agent:claude_code.require_login(cli['claude'])
+        editor=worktree_runner.editor_plan(request_id,storage/request_id/'workspace',snapshot,brief_of(plan),timeout,cli,context)
+        route=worktree_route.route_plan(request_id,snapshot,editor,commands,MAX_EDITS,timeout)
+    except (ValueError,OSError) as exc:
+        if not allow_blocked:raise
+        return summary|{'blocked':str(exc)}
+    return summary|route|{'request_id':request_id,'timeout':timeout,'role':context['role'],'model':context['model'],
+                          'snapshot_fingerprint':snapshot['fingerprint'],'source':str(source),'brief':brief_of(plan)}
 
 
 def existing(store,request_id):

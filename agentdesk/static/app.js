@@ -3,7 +3,7 @@ const $=q=>document.querySelector(q);
 const token=window.AgentdeskToken;
 let data=null,stateFingerprint="",page="live",activeRun=null,modalAction=null,searchText="",providerFilter="all",scopeFilter="all",effectiveProject="",registryReport=null,registryLoading=false,toastTimer;
 let updateNavigation=()=>{};
-const labels={review:DeskI18n.t("Проверить и принять"),sessions:DeskI18n.t("Сессии"),overview:DeskI18n.t("Задачи"),agents:DeskI18n.t("Агенты"),projects:DeskI18n.t("Проекты"),workflows:DeskI18n.t("Шаблоны процессов"),activity:DeskI18n.t("История"),live:DeskI18n.t("Работа сейчас"),settings:DeskI18n.t("Настройки")};
+const labels={launch:DeskI18n.t("Проверь и запусти"),review:DeskI18n.t("Проверить и принять"),sessions:DeskI18n.t("Сессии"),overview:DeskI18n.t("Задачи"),agents:DeskI18n.t("Агенты"),projects:DeskI18n.t("Проекты"),workflows:DeskI18n.t("Шаблоны процессов"),activity:DeskI18n.t("История"),live:DeskI18n.t("Работа сейчас"),settings:DeskI18n.t("Настройки")};
 const statuses={pending:[DeskI18n.t("Ожидает"),""],ready:[DeskI18n.t("Готово к запуску"),"purple"],running:[DeskI18n.t("Отмечена в работе"),"purple"],awaiting_approval:[DeskI18n.t("Нужно согласование"),"amber"],done:[DeskI18n.t("Завершено"),"green"],failed:[DeskI18n.t("Ошибка"),"red"],cancelled:[DeskI18n.t("Отменено"),"red"],skipped:[DeskI18n.t("Пропущено"),""]};
 const eventLabels={run_created:DeskI18n.t("Создан процесс"),local_draft_adopted:DeskI18n.t("Черновик передан в процесс"),local_execution_planned:DeskI18n.t("Локальный план"),local_execution_queued:DeskI18n.t("Локальный вызов в очереди"),local_execution_running:DeskI18n.t("Ollama выполняет задачу"),local_execution_succeeded:DeskI18n.t("Локальный черновик готов"),local_execution_failed:DeskI18n.t("Ошибка локального вызова"),local_execution_cancel_requested:DeskI18n.t("Запрос отмены Ollama"),local_execution_cancelled:DeskI18n.t("Локальный вызов отменен"),orchestration_created:DeskI18n.t("Создан план по цели"),rework_reset:DeskI18n.t("Сброшена проверка после доработки"),rework:DeskI18n.t("Возврат результата на доработку"),handoff_prepared:DeskI18n.t("Подготовлен черновик"),dynamic_proposed:DeskI18n.t("Предложен временный агент"),dynamic_approved:DeskI18n.t("Роль утверждена"),dynamic_rejected:DeskI18n.t("Роль отклонена"),dynamic_retired:DeskI18n.t("Роль закрыта"),dynamic_completed:DeskI18n.t("Результат специалиста записан"),execution_planned:DeskI18n.t("План симуляции"),execution_queued:DeskI18n.t("Симуляция в очереди"),execution_running:DeskI18n.t("Симуляция запущена"),execution_retry:DeskI18n.t("Повтор симуляции"),execution_failed:DeskI18n.t("Симуляция не удалась"),execution_cancelled:DeskI18n.t("Симуляция отменена"),execution_succeeded:DeskI18n.t("Симуляция завершена"),mcp_reported:DeskI18n.t("Отчет MCP (не проверен)")};
 const actions={rework:DeskI18n.t("Вернуть на доработку"),start:DeskI18n.t("Отметить начатой"),submit:DeskI18n.t("Записать результат"),approve:DeskI18n.t("Утвердить"),reject:DeskI18n.t("На доработку"),fail:DeskI18n.t("Ошибка"),retry:DeskI18n.t("Повторить"),cancel:DeskI18n.t("Отменить"),skip:DeskI18n.t("Пропустить")};
@@ -46,8 +46,8 @@ function go(target,{fromHistory=false}={}){
     if(!data||!Object.hasOwn(labels,target))return;
     if(!fromHistory&&(page!==target||revealTeam||graphRunId()||["#team","#graph","#timeline","#session-monitor"].includes(location.hash)))history.pushState({page:target},"","#"+target);
     document.title=labels[target]+" — Agentenda";
-    page=target;if(target!=="review")reviewScreen=null;updateNavigation();
-    for(const b of document.querySelectorAll(".nav")){const active=b.dataset.page===(target==="review"?reviewLocation().back:target)||(target==="workflows"&&b.dataset.page==="overview");b.classList.toggle("active",active);if(active)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");}$("#crumb").textContent=labels[target];render();window.scrollTo(0,0);if(target==="agents"&&!registryReport&&!registryLoading)loadDoctor();if(target==="live"){loadLive();loadLifecycle();}if(target==="live"||target==="overview")loadManagedLive();if(target==="activity")loadHistory();if(target==="sessions")loadWorks();if(target==="review")loadReview();}
+    page=target;if(target!=="review")reviewScreen=null;if(target!=="launch")launchState=null;updateNavigation();
+    for(const b of document.querySelectorAll(".nav")){const active=b.dataset.page===(target==="review"?reviewLocation().back:target==="launch"?launchState?.back:target)||(target==="workflows"&&b.dataset.page==="overview");b.classList.toggle("active",active);if(active)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");}$("#crumb").textContent=labels[target];render();window.scrollTo(0,0);if(target==="agents"&&!registryReport&&!registryLoading)loadDoctor();if(target==="live"){loadLive();loadLifecycle();}if(target==="live"||target==="overview")loadManagedLive();if(target==="activity")loadHistory();if(target==="sessions")loadWorks();if(target==="review")loadReview();}
 function field(title,input){return put(el("label"),el("span","",title),input);}
 function input(name,value="",placeholder=""){const i=el("input");i.name=name;i.value=value;i.placeholder=placeholder;return i;}
 function choice(name,options,value){const s=el("select");s.name=name;for(const [id,title] of options){const o=el("option","",title);o.value=id;s.append(o);}if(value)s.value=value;return s;}
@@ -115,16 +115,17 @@ function createPlan(projectId,initial={}){
     api("/api/managed-live",{}).then(r=>{busy.hidden=!r.jobs.some(codeRunning);}).catch(()=>{});
     if(!initial.replaces)goal.oninput=()=>{startDraft.goal=goal.value;const start=$("#start-goal");if(start)start.value=goal.value;};
     modal(DeskI18n.t("Новая задача"),[busy,field(DeskI18n.t("Проект"),p),field(DeskI18n.t("Что нужно сделать?"),goal),field(DeskI18n.t("Кто выполнит"),worker),mode,advancedFields(field(DeskI18n.t("Тип задачи"),kind),field(DeskI18n.t("Предпочитаемый агент"),provider),field(DeskI18n.t("Ограничения (необязательно)"),constraints),btn(DeskI18n.t("Использовать готовый шаблон"),"secondary",()=>{const id=p.value;closeModal();createRun(id);}))],DeskI18n.t("Показать план"),async f=>{
-        const claude=worker.value===claudeWorker,again={...f,provider:customized?f.provider:"",local_model:claude?"":worker.value,agent:claude?"claude":null,replaces:initial.replaces},local=claude?"":worker.value,report=await api("/api/orchestration/preview",f);let reason="";
+        const claude=worker.value===claudeWorker,again={...f,provider:customized?f.provider:"",local_model:claude?"":worker.value,agent:claude?"claude":null,replaces:initial.replaces},local=claude?"":worker.value,report=await api("/api/orchestration/preview",f);
         const code=project(f.project_id)?.path&&["development","debug"].includes(report.plan.kind);
         if(claude&&!code)throw Error(DeskI18n.t("Claude Code здесь выполняет только задачи с кодом в папке проекта. Выбери Codex или тип «Разработка»."));
         if(local&&!code)throw Error(DeskI18n.t("Локальная модель пока выполняет только задачи с кодом в папке проекта. Выбери Codex или тип «Разработка»."));
         if(code&&(local||claude||!customized||["codex","either"].includes(f.provider))){
             const request={project_id:f.project_id,goal:f.goal,kind:f.kind,constraints:f.constraints,...(local?{local_model:local}:{}),...(claude?{agent:"claude"}:{})};
-            try{const start=await api("/api/worktrees/task-start-preview",request);return ()=>showStart(start,request,again);}
-            catch(e){reason=startReason(e.message);if(local||claude||e.message.includes("already active"))throw Error(reason);}
+            const plan=await launchReadiness(request);
+            const manual=local||claude?null:{report,fields:f};
+            return ()=>showStart(plan,request,again,manual);
         }
-        return ()=>showPlan(report,f,again,reason);
+        return ()=>showPlan(report,f,again);
     });
 }
 const startReasons=[
@@ -144,7 +145,7 @@ const startReasons=[
     ["Claude Code sign-in state is unknown",DeskI18n.t("Не удалось проверить вход в Claude Code. Попробуй снова.")],
     ["Local Ollama unavailable",DeskI18n.t("Ollama не отвечает. Открой приложение Ollama и попробуй снова.")],
     ["Chosen local model is not installed",DeskI18n.t("Выбранная локальная модель не найдена в Ollama или не умеет менять файлы.")],
-    ["it again",DeskI18n.t("Запуск не начался: проект или план изменился. Нажми «Изменить» и посмотри план ещё раз.")]
+    ["it again",DeskI18n.t("Запуск не начался: проект или план изменился. Проверь план снова.")]
 ];
 // A refined task replaces the stopped one only once the new one exists.
 async function closeReplaced(again){
@@ -152,26 +153,127 @@ async function closeReplaced(again){
     catch(e){return ()=>toast(DeskI18n.t("Прежняя задача не закрыта: ")+resultReason(e.message),true);}
 }
 function startReason(message){return startReasons.find(([part])=>message.includes(part))?.[1]||message;}
-function showStart(plan,request,again){
-    const m=plan.manifest,minutes=Math.ceil(m.timeout_seconds/60),files=plan.files.length,local=plan.local_model,agent=plan.agent;
-    const step=(n,title,text)=>put(el("li","plan-step"),stepDisc(n),put(el("div","plan-step-body"),el("strong","",title),el("span","task-info",text)));
-    const fold=(title,text)=>put(el("details","role-details"),el("summary","",title),el("div","task-result",text));
-    modal(DeskI18n.t("Проверь и запусти"),[
-        put(el("div","plan-summary"),el("strong","",plan.project_name),el("p","task-info",plan.goal),plan.constraints?el("p","mini",DeskI18n.t("Ограничения: ")+plan.constraints):null),
-        put(el("ol","plan-steps"),
-            step(1,local?local+DeskI18n.t(" изменит код"):named(DeskI18n.t("Codex изменит код"),agent),DeskI18n.t("В отдельной копии. Твой проект не изменится, пока ты не примешь результат.")),
-            step(2,DeskI18n.t("Тесты пройдут на этом Mac"),plan.tests.join(", ")+(local?DeskI18n.t(". Если они упадут, модель один раз доработает код. Если она изменит уже существующие тесты, запуск остановится."):named(DeskI18n.t(". Если они упадут, Codex один раз доработает код. Если он изменит уже существующие тесты, запуск остановится."),agent))),
-            step(3,local?DeskI18n.t("Та же модель проверит изменения"):named(DeskI18n.t("Другой запрос Codex проверит изменения"),agent),local?DeskI18n.t("Такое ревью слабее. Перед принятием прочти изменения сам."):DeskI18n.t("Ревьюер увидит только изменения, без права их править.")),
-            step(4,DeskI18n.t("Решение примешь ты"),DeskI18n.t("Коммит и отправку делаешь сам."))),
-        local?el("div","warn-box",DeskI18n.t("Модель работает на этом Mac через Ollama: лимит Codex не тратится, код не уходит в облако. Времени: до ")+minutes+DeskI18n.t(" мин. Она займёт много памяти.")):el("div","warn-box",named(DeskI18n.t("Запросов к Codex: до "),agent)+m.max_model_calls+DeskI18n.t(" · времени: до ")+minutes+(agent==="claude"?DeskI18n.t(" мин. Запросы расходуют лимит твоего аккаунта Claude. Claude Code остановит правку примерно на $2, ревью на $0,50 по своей оценке."):DeskI18n.t(" мин. Запросы расходуют лимит твоего аккаунта, денежного предела у них нет."))),
-        el("p","sub",local?DeskI18n.t("Модель получит файлы последнего коммита. Незакоммиченные изменения не войдут."):named(DeskI18n.t("Codex получит файлы последнего коммита. Незакоммиченные изменения не войдут."),agent)),
-        fold(DeskI18n.t("Файлы: ")+files+" · "+plan.commit.slice(0,8),plan.files.join("\n")),
-        fold(DeskI18n.t("Точный текст запроса"),m.editor.manifest.prompt),
-        btn(DeskI18n.t("Изменить"),"secondary",()=>{closeModal();createPlan(request.project_id,again);})
-    ],DeskI18n.t("Согласовать и запустить"),async()=>{
-        let r;try{r=await api("/api/worktrees/task-start",{...request,request_id:plan.request_id,expected:plan.fingerprint});}catch(e){throw Error(startReason(e.message));}
-        if(!again.replaces)startDraft.goal="";const replaced=await closeReplaced(again);activeRun=r.run_id;return ()=>{go("live");toast(["starting","running"].includes(r.status)?(local?DeskI18n.t("Локальная модель начала работу. Ход и результат будут здесь."):named(DeskI18n.t("Codex начал работу. Ход и результат будут здесь."),plan.agent)):DeskI18n.t("Задача уже создана. Проверь её состояние."));replaced();};
-    });
+let launchState=null;
+async function launchReadiness(request){
+    try{return await api("/api/worktrees/task-start-readiness",request);}
+    catch(e){return {blocked:e.message};}
+}
+function showStart(plan,request,again,manual){
+    const back=page==="launch"?launchState?.back:page;
+    launchState={plan,request,again,manual,back};
+    $("#toast").className="toast";
+    if(page==="launch")render();
+    else go("launch");
+}
+function launchFold(title,text,key){
+    const box=fold(title,"launch:"+key,false);
+    box.classList.add("launch-fold");
+    return put(box,el("pre","",text));
+}
+async function recheckLaunch(state){
+    if(launchState!==state||state.checking||state.saving)return;
+    state.checking=true;state.error="";render();
+    const plan=await launchReadiness(state.request);
+    if(launchState!==state)return;
+    Object.assign(state,{plan,checking:false});render();
+    const next=plan.blocked?"launch-recheck":"launch-confirm";
+    requestAnimationFrame(()=>{if(launchState===state)$('[data-agent="'+next+'"]')?.focus({preventScroll:true});});
+}
+function launchReady(state){
+    return !!(state.plan.fingerprint&&state.plan.request_id&&state.plan.manifest&&!state.plan.blocked&&!state.checking&&!state.saving);
+}
+async function confirmLaunch(state){
+    if(launchState!==state||!launchReady(state))return;
+    const {plan,request,again}=state;
+    state.saving=true;state.error="";render();
+    try{
+        const r=await api("/api/worktrees/task-start",{...request,request_id:plan.request_id,expected:plan.fingerprint});
+        if(!again.replaces)startDraft.goal="";
+        const replaced=await closeReplaced(again);activeRun=r.run_id;
+        if(launchState===state)go("live");
+        else loadManagedLive();
+        toast(["starting","running"].includes(r.status)?(plan.local_model?DeskI18n.t("Локальная модель начала работу. Ход и результат будут здесь."):
+            named(DeskI18n.t("Codex начал работу. Ход и результат будут здесь."),plan.agent)):DeskI18n.t("Задача уже создана. Проверь её состояние."));
+        replaced();
+    }catch(error){
+        state.saving=false;
+        if(/already active|plan changed|review it again|is not signed in|sign-in state is unknown|Claude Code unavailable|Provider CLI not installed|Provider executable unavailable|Local Ollama unavailable|Chosen local model is not installed|not a Git repository|No supported offline tests|Possible sensitive file/.test(error.message))
+            state.plan={...plan,blocked:error.message};
+        else state.error=startReason(error.message);
+        // An unknown outcome keeps the exact approval ID for an idempotent retry.
+        if(launchState===state)render();
+        else toast(startReason(error.message),true);
+    }
+}
+function launchLimits(plan,local,agent){
+    const limits=plan.limits||plan.manifest;
+    if(!limits)return null;
+    const account=local?DeskI18n.t("Модель работает на этом Mac через Ollama. Код не отправляется в облако.")
+        :agent==="claude"?DeskI18n.t("Используется лимит твоего аккаунта Claude."):DeskI18n.t("Используется лимит твоего аккаунта Codex. Денежного предела у запросов нет.");
+    const money=new Intl.NumberFormat(DeskI18n.locale,{style:"currency",currency:"USD"});
+    const budget=plan.budget_usd?DeskI18n.t("Оценочный предел Claude Code: {edit} на попытку правки и {review} на ревью.")
+        .replace("{edit}",money.format(Number(plan.budget_usd.edit))).replace("{review}",money.format(Number(plan.budget_usd.review))):null;
+    return put(el("section","launch-limits"),put(el("div","launch-limit-grid"),
+        put(el("div"),el("strong","",DeskI18n.t("До {count} запросов").replace("{count}",limits.max_model_calls)),
+            el("p","sub",limits.max_model_calls>2?DeskI18n.t("Правка · одна доработка при необходимости · ревью"):DeskI18n.t("Правка · ревью"))),
+        put(el("div"),el("strong","",DeskI18n.t("До {minutes} мин").replace("{minutes}",Math.ceil(limits.timeout_seconds/60))),
+            el("p","sub",DeskI18n.t("На весь цикл")))),
+        el("p","sub",account),budget?el("p","sub",budget):null);
+}
+function launchBlock(state){
+    const blocked=state.plan.blocked;
+    if(!blocked)return null;
+    const again=btn(state.checking?DeskI18n.t("Проверка…"):DeskI18n.t("Проверить снова"),"secondary",()=>recheckLaunch(state));
+    again.dataset.agent="launch-recheck";again.disabled=state.checking||state.saving;
+    const heading=blocked.includes("Claude Code is not signed in")?DeskI18n.t("Claude Code требует входа"):DeskI18n.t("Запуск заблокирован");
+    const box=put(el("section","review-block"),el("h2","",heading),el("p","",startReason(blocked)),
+        put(el("div","review-recovery"),el("p","sub",DeskI18n.t("Устрани причину, затем проверь снова.")),again));
+    box.setAttribute("aria-live","polite");
+    if(state.manual&&!blocked.includes("already active")){
+        const {report,fields}=state.manual;
+        box.append(btn(DeskI18n.t("Открыть ручной план"),"work-link",()=>showPlan(report,fields,state.again,startReason(blocked))));
+    }
+    return box;
+}
+function launch(){
+    const root=put(el("div","page-stack review-page launch-page"),el("h1","page-title",DeskI18n.t("Проверь и запусти")));
+    const state=launchState;
+    if(!state)return put(root,el("p","sub",DeskI18n.t("План недоступен. Открой новую задачу, чтобы подготовить его снова.")),
+        btn(DeskI18n.t("Новая задача"),"primary",()=>createPlan()));
+    const {plan,request,again}=state,local=request.local_model,agent=request.agent;
+    const blocked=!!plan.blocked,worker=local||named("Codex",agent),projectName=plan.project_name||project(request.project_id)?.name;
+    const prefix=JSON.stringify(request);
+    const steps=put(el("ol","launch-steps"),...[
+        DeskI18n.t("Правка в отдельной копии"),DeskI18n.t("Локальные тесты"),
+        DeskI18n.t("Ревью изменений"),DeskI18n.t("Решение примешь ты")
+    ].map(title=>put(el("li"),el("strong","",title))));
+    put(root,put(el("div","review-task"),el("h2","",plan.goal||request.goal),el("p","sub",[projectName,worker].filter(Boolean).join(" · ")),
+        request.constraints?el("p","sub",DeskI18n.t("Ограничения: ")+request.constraints):null),
+        launchBlock(state),state.error?el("p","warn-box",state.error):null,steps,launchLimits(plan,local,agent));
+
+    const files=plan.files,commit=plan.commit?.slice(0,8),prompt=plan.manifest?.editor?.manifest?.prompt;
+    const known=Array.isArray(files)&&!!commit;
+    const summary=known?(blocked?DeskI18n.t("Файлов в коммите {commit}: {count}."):
+        DeskI18n.t("Исполнитель получит описание задачи и файлы из коммита {commit}. Всего файлов: {count}. Незакоммиченные правки останутся на этом Mac."))
+        .replace("{commit}",commit).replace("{count}",files.length):DeskI18n.t("Список файлов станет доступен после проверки проекта.");
+    const scope=put(el("section","launch-scope"),el("h2","",blocked?DeskI18n.t("Предварительный план"):DeskI18n.t("Что получит исполнитель")),el("p","sub",summary));
+    if(known)scope.append(launchFold(DeskI18n.t("Файлы из коммита")+" · "+files.length,files.join("\n"),prefix+":files:"+commit));
+    if(!blocked&&prompt){
+        const note=local?DeskI18n.t("Изменения проверит та же локальная модель."):DeskI18n.t("Отдельный запрос увидит только изменения.");
+        scope.append(put(launchFold(DeskI18n.t("Точный текст запроса"),prompt,prefix+":prompt:"+plan.fingerprint),el("p","sub",note)));
+    }else scope.append(put(el("div","launch-unavailable"),el("strong","",DeskI18n.t("Точный текст запроса")),
+        el("span","sub",DeskI18n.t("Будет доступен после проверки готовности"))));
+    if(plan.commands?.length)scope.append(put(launchFold(DeskI18n.t("Команда тестов")+" · "+plan.tests.join(", "),
+        plan.commands.map(command=>JSON.stringify(command)).join("\n"),prefix+":commands:"+commit),
+        el("p","sub",DeskI18n.t("Изменение существующих тестов или их настроек остановит запуск."))));
+    root.append(scope);
+
+    const edit=btn(DeskI18n.t("Изменить задачу"),"secondary",()=>createPlan(request.project_id,again));
+    edit.disabled=state.checking||state.saving;edit.dataset.agent="launch-edit";
+    const start=btn(state.saving?DeskI18n.t("Запускаем…"):DeskI18n.t("Согласовать и запустить"),"primary",()=>confirmLaunch(state));
+    start.disabled=!launchReady(state);start.dataset.agent="launch-confirm";
+    return put(root,put(el("div","review-footer"),el("p","sub",blocked?DeskI18n.t("Повторная проверка не запускает задачу."):
+        DeskI18n.t("Проект изменится только после принятия результата.")),put(el("div","review-actions"),edit,start)));
 }
 function showPlan(report,fields,again,reason){
     const p=report.plan,assigned=p.steps.filter(s=>s.assignment.provider!=="manual"),ready=assigned.filter(s=>["registered","catalog_only"].includes(s.assignment.availability)).length;
@@ -2104,7 +2206,7 @@ function replaceView(previous,next){
     replacement.focus({preventScroll:true});
     if(active.selectionStart!=null)replacement.setSelectionRange(active.selectionStart,active.selectionEnd);
 }
-function render(){if(!data)return;const content=$("#content");const views={overview,agents,projects,workflows,activity,live,settings,sessions,review};replaceView(content.firstElementChild,views[page]());}
+function render(){if(!data)return;const content=$("#content");const views={overview,agents,projects,workflows,activity,live,settings,sessions,review,launch};replaceView(content.firstElementChild,views[page]());}
 let revealTeam=false;
 function requestedPage(){
     if(graphRunId()){revealTeam=false;runGraphError="";runGraphData=null;return "activity";}
@@ -2152,7 +2254,7 @@ function openDeskSearch(){
     const list=el("div","desk-results");
     const entries=[];
     function add(label,group,open){entries.push({label,group,open});}
-    for(const [id,title] of Object.entries(labels))if(id!=="review")add(title,DeskI18n.t("Раздел"),()=>go(id));
+    for(const [id,title] of Object.entries(labels))if(!["review","launch"].includes(id))add(title,DeskI18n.t("Раздел"),()=>go(id));
     for(const p of data.projects)add(p.name,DeskI18n.t("Проект"),()=>{
         projectFilter="";
         go("projects");
@@ -2734,7 +2836,7 @@ function teamTimeline(s){
         if(text)link.title=text.textContent.trim();
     }
     function applyNavigation(){
-        const mobileProjects=!desktop.matches&&["projects","sessions","review"].includes(page);
+        const mobileProjects=!desktop.matches&&["projects","sessions","review","launch"].includes(page);
         const collapsed=desktop.matches?compact:mobileProjects&&!mobileProjectsOpen;
         root.classList.toggle("compact-nav",desktop.matches&&collapsed);
         root.classList.toggle("mobile-project-nav",mobileProjects);

@@ -1080,3 +1080,43 @@ body:has(.home-start) #new-run { display:none; }
   .review-checks li + li { border-inline-start:0; border-top:1px solid var(--line); }
   .review-actions button { min-height:44px; }
 }
+
+.launch-page { gap:12px; }
+.launch-steps,.launch-limits,.launch-fold,.launch-unavailable {
+  border:1px solid var(--line); border-radius:12px; background:var(--surface);
+}
+.launch-steps {
+  display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); padding:0; list-style:none; counter-reset:launch-step;
+}
+.launch-steps li {
+  padding:12px; min-width:0; display:grid; grid-template-columns:24px minmax(0,1fr);
+  column-gap:8px; align-items:center;
+}
+.launch-steps li + li { border-inline-start:1px solid var(--line); }
+.launch-steps li::before {
+  counter-increment:launch-step; content:counter(launch-step);
+  display:grid; place-items:center; width:22px; height:22px;
+  color:var(--muted); border:1px solid var(--line); border-radius:50%; font-size:12px;
+}
+.launch-limits { display:grid; gap:7px; padding:12px 15px; }
+.launch-limit-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+.launch-limit-grid > div + div { border-inline-start:1px solid var(--line); padding-inline-start:12px; }
+.launch-limit-grid + p { padding-top:7px; border-top:1px solid var(--line); }
+.launch-scope { display:grid; gap:9px; }
+.launch-scope .launch-fold { margin:0; padding:0 12px; }
+.launch-fold summary { padding:10px 0; color:var(--ink); }
+.launch-fold pre { max-height:220px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; margin:0 0 8px; }
+.launch-fold p { margin:0 0 10px; }
+.launch-unavailable {
+  display:flex; flex-wrap:wrap; justify-content:space-between; gap:6px; padding:10px 12px;
+}
+.launch-unavailable strong { color:var(--muted); }
+.launch-page .review-block > .work-link { justify-self:start; }
+@media(max-width:850px) {
+  .launch-steps { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .launch-steps li:nth-child(odd) { border-inline-start:0; }
+  .launch-steps li:nth-child(n+3) { border-top:1px solid var(--line); }
+}
+@media(max-width:420px) {
+  .launch-steps li { padding:8px; column-gap:5px; }
+}
