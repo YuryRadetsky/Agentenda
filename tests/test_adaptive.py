@@ -64,6 +64,46 @@ class AdaptiveTests(unittest.TestCase):
         execute(self.store,p,fingerprint(p),runner)
         self.assertEqual(calls,[LIGHT,STRONG])
 
+    def test_validator_rejects_ambiguous_or_mistyped_json(self):
+        from agentdesk.adaptive import validate_result
+        def check(expected,answer,kind='array'):
+            return validate_result({'benchmark':'structured','required':{'n':kind},'expected':{'n':expected}},answer)
+        self.assertEqual(check([1],'{"n":[1]}'),[True])
+        self.assertEqual(check([{'a':1,'b':2}],'{"n":[{"b":2,"a":1}]}'),[True])
+        self.assertEqual(check([1],'{"n":[true]}'),[False])
+        self.assertEqual(check([{'a':0}],'{"n":[{"a":false}]}'),[False])
+        self.assertEqual(check([1],'{"n":[0],"n":[1]}'),[False])
+        self.assertEqual(check([{'a':1}],'{"n":[{"a":0,"a":1}]}'),[False])
+        self.assertEqual(validate_result({'benchmark':'structured','required':{'n':'array'},'expected':{}},'{"n":[NaN]}'),[False])
+        self.assertEqual(validate_result({'benchmark':'structured','required':{'n':'array'},'expected':{}},'{"n":[1e999]}'),[False])
+        self.assertEqual(check([10],'{"n":[10.0]}'),[True])
+        self.assertEqual(check([1,2],'{"n":[1]}'),[False])
+
+    def test_web_confirmation_survives_a_busy_reservation(self):
+        from agentdesk.adaptive import confirm_web, web_preview, tick, route_status
+        from agentdesk.store import DatabaseBusy
+        task=dict(title='Total',level='simple',brief='Compute 2+3',required={'total':'integer'},expected={'total':5})
+        reviewed=web_preview(self.store,self.pid,task,1,'busy-fixture')
+        with patch('agentdesk.adaptive._advance_in',side_effect=DatabaseBusy('busy')):
+            route=confirm_web(self.store,reviewed['plan'],reviewed['approval'])
+        self.assertEqual(route['attempts'],[])
+        tick(self.store)
+        self.assertEqual(len(route_status(self.store,route['run_id'])['attempts']),1)
+
+    def test_busy_database_does_not_stop_an_approved_route(self):
+        import sqlite3
+        from agentdesk.adaptive import _register, advance
+        from agentdesk.store import DatabaseBusy
+        plan=preview(self.pid,3)
+        rid,_=_register(self.store,plan,fingerprint(plan))
+        with patch('agentdesk.store.BUSY_TIMEOUT',.05):
+            writer=sqlite3.connect(self.store.path)
+            self.addCleanup(writer.close)
+            writer.execute('BEGIN IMMEDIATE')
+            self.assertRaises(DatabaseBusy,advance,self.store,rid)
+            writer.rollback()
+        self.assertIsNotNone(advance(self.store,rid))
+
     def test_repeated_confirmation_never_dispatches_again(self):
         p=preview(self.pid,3)
         calls=[]

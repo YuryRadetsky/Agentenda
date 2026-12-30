@@ -1,7 +1,7 @@
 """Independent, separately approved review of the exact isolated diff."""
 from __future__ import annotations
 import json,os,subprocess,sys,tempfile,time,uuid,re
-from .safe_io import read_object
+from .safe_io import read_object,isolated_module
 from .provider_transport import discover,command,environment,parse_output,binary_identity,MAX_PROMPT,MAX_TRACE
 from .handoff import CREDENTIAL
 from .worktrees import load,inspect,digest
@@ -67,12 +67,13 @@ def execute(storage,jid,sha,expected,discovery=discover,stop_event=None):
         if stop_event and stop_event.is_set():raise KeyboardInterrupt
         with tempfile.TemporaryDirectory(prefix='agentdesk-review-',dir=job) as scratch,tempfile.TemporaryFile(dir=job) as stdin,tempfile.TemporaryFile(dir=job) as stdout,tempfile.TemporaryFile(dir=job) as stderr:
             stdin.write(m['prompt'].encode());stdin.seek(0)
-            cmd=[sys.executable,'-I','-m','agentdesk.worktree_supervisor',str(os.getpid()),str(TIMEOUT),str(job/('reviewer-watchdog-'+sha+'.json')),*m['args']]
+            cmd=[*isolated_module('agentdesk.worktree_supervisor'),str(os.getpid()),str(TIMEOUT),str(job/('reviewer-watchdog-'+sha+'.json')),*m['args']]
             child=subprocess.Popen(cmd,cwd=scratch,env=environment(),stdin=stdin,stdout=stdout,stderr=stderr,start_new_session=True)
             while child.poll() is None:
                 if stop_event and stop_event.is_set():raise KeyboardInterrupt
                 if time.monotonic()-started>TIMEOUT or os.fstat(stdout.fileno()).st_size>MAX_TRACE or os.fstat(stderr.fileno()).st_size>MAX_TRACE:raise ValueError('Review exceeded limit')
                 time.sleep(.1)
+            stop_child(child)
             if child.returncode:raise ValueError('Reviewer exited unsuccessfully')
             stdout.seek(0);result=parse_output('codex',stdout.read(MAX_TRACE+1));state.update(status='reviewed',report=result['draft'],usage=result['usage'])
         if inspect(storage,jid)['patch_sha256']!=sha:state.update(status='stale',error='Patch changed during review')

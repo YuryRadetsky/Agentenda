@@ -5,10 +5,10 @@ import re
 import shlex
 import sqlite3
 import stat
-import sys
 import time
 from pathlib import Path
 from uuid import UUID
+from .safe_io import isolated_module
 
 MAX_ROWS=5000
 MAX_HISTORY=5000
@@ -144,7 +144,7 @@ def report(conn,clock=time.time):
 
 def config_preview(db,provider):
     if provider not in ('claude','codex'):raise ValueError('Unknown provider')
-    command=shlex.join([sys.executable,'-I','-m','agentdesk.observe_hook','--db',str(Path(db).absolute()),'--provider',provider])
+    command=shlex.join([*isolated_module('agentdesk.observe_hook'),'--db',str(Path(db).absolute()),'--provider',provider])
     hooks={event:[{'hooks':[{'type':'command','command':command,'timeout':2}]}] for event in EVENTS}
     if provider=='claude':hooks['Notification']=[{'matcher':'permission_prompt','hooks':[{'type':'command','command':command,'timeout':2}]}]
     return {'provider':provider,'config':{'hooks':hooks},'destination':'~/.claude/settings.json' if provider=='claude' else '~/.codex/hooks.json','installed':False,'note':'Merge these hooks into existing configuration; do not overwrite existing hooks. Review/trust through the provider. No configuration modified.'}

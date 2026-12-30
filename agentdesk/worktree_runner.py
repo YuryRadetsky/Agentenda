@@ -2,7 +2,7 @@
 from __future__ import annotations
 import json, os, signal, subprocess, tempfile, time, uuid, sys
 from pathlib import Path
-from .safe_io import read_object
+from .safe_io import read_object,isolated_module
 from .provider_transport import discover,command,binary_identity,environment,usage,MAX_TRACE,diagnose,Diagnostic
 from .handoff import CREDENTIAL
 from .worktrees import digest,load,git,inspect
@@ -55,8 +55,12 @@ def read_events(raw):
 
 
 def stop_child(child):
-    if child and child.poll() is None:
-        os.killpg(child.pid,signal.SIGKILL);child.wait(timeout=5)
+    """Stop the whole group, including helpers that outlived the main command."""
+    if child:
+        # macOS reports EPERM when only exited processes remain in the group.
+        try:os.killpg(child.pid,signal.SIGKILL)
+        except (ProcessLookupError,PermissionError):pass
+        child.wait(timeout=5)
 
 
 def save_state(job,state):
@@ -140,7 +144,7 @@ def execute(storage,jid,brief,expected,timeout=300,discovery=discover,stop_event
         if stop_event is not None and stop_event.is_set() or guard is not None and not guard():raise KeyboardInterrupt
         with tempfile.TemporaryFile(dir=job) as stdin,tempfile.TemporaryFile(dir=job) as stdout,tempfile.TemporaryFile(dir=job) as stderr:
             stdin.write(m['prompt'].encode());stdin.seek(0)
-            supervised=[sys.executable,'-I','-m','agentdesk.worktree_supervisor',str(os.getpid()),str(timeout),str(job/'supervisor.json'),*m['args']]
+            supervised=[*isolated_module('agentdesk.worktree_supervisor'),str(os.getpid()),str(timeout),str(job/'supervisor.json'),*m['args']]
             child=subprocess.Popen(supervised,cwd=work,env=environment(),stdin=stdin,stdout=stdout,stderr=stderr,start_new_session=True)
             state['supervisor_pgid']=child.pid;save_state(job,state)
             while child.poll() is None:
@@ -151,6 +155,7 @@ def execute(storage,jid,brief,expected,timeout=300,discovery=discover,stop_event
                 if time.monotonic()-started>timeout or os.fstat(stdout.fileno()).st_size>MAX_TRACE or os.fstat(stderr.fileno()).st_size>MAX_TRACE:
                     stop_child(child);raise ValueError('Execution time or output limit exceeded')
                 time.sleep(.1)
+            stop_child(child)
             stdout.seek(0);raw=stdout.read(MAX_TRACE+1);stderr.seek(0);errors=stderr.read(MAX_TRACE+1)
             if child.returncode:raise diagnose('codex',raw,errors,child.returncode)
             if len(raw)>MAX_TRACE:raise ValueError('Output exceeded limit')

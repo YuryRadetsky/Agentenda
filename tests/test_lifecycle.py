@@ -37,6 +37,9 @@ class LifecycleTests(unittest.TestCase):
     def test_hook_cli_emits_only_empty_json(self):
         self.enabled();p=self.payload('SubagentStart',agent_id='agent-abcdef01',agent_type='tester');r=subprocess.run([sys.executable,'-m','agentdesk.observe_hook','--db',str(self.store.path),'--provider','claude'],input=json.dumps(p),text=True,capture_output=True,timeout=5);self.assertEqual(r.returncode,0);self.assertEqual(r.stdout.strip(),'{}');self.assertEqual(r.stderr,'');self.assertEqual(self.snapshot()['observations'][0]['role'],'tester')
         for provider in ('claude','codex'):
-            preview=config_preview(self.store.path,provider);self.assertFalse(preview['installed']);self.assertIn('SubagentStart',preview['config']['hooks']);self.assertIn('SubagentStop',preview['config']['hooks']);self.assertNotIn('bypass',str(preview));self.assertIn(' -I -m agentdesk.observe_hook ',preview['config']['hooks']['SessionStart'][0]['hooks'][0]['command'])
+            preview=config_preview(self.store.path,provider);self.assertFalse(preview['installed']);self.assertIn('SubagentStart',preview['config']['hooks']);self.assertIn('SubagentStop',preview['config']['hooks']);self.assertNotIn('bypass',str(preview));command=preview['config']['hooks']['SessionStart'][0]['hooks'][0]['command'];self.assertIn('agentdesk.observe_hook',command)
+            # Providers run the hook from their own directory, without an installed package.
+            with tempfile.TemporaryDirectory() as elsewhere:r=subprocess.run(command,shell=True,cwd=elsewhere,input='{}',text=True,capture_output=True,timeout=5)
+            self.assertEqual((r.returncode,r.stdout.strip(),r.stderr),(0,'{}',''))
     def test_session_compaction_does_not_reset_work(self):
         self.enabled();self.emit('UserPromptSubmit');self.assertFalse(self.emit('SessionStart',source='compact',delta=1));self.assertEqual(self.snapshot(1)['observations'][0]['state'],'open')

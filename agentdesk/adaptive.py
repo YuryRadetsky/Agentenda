@@ -9,6 +9,7 @@ import time
 from .benchmark import CASES, grade
 from .doctor import fingerprint
 from .model_routing import LIGHT, available
+from .safe_io import strict_json
 
 STRONG = 'gpt-6.3-astra'
 LEVELS = {'buttons':'simple','events':'medium','assignment':'complex'}
@@ -19,18 +20,27 @@ def first_model(level):
     return {'simple':LIGHT,'medium':LIGHT,'complex':STRONG}[level]
 
 
+def same_json(a, b):
+    """JSON equality: 1 equals 1.0, but never true, at any depth."""
+    if isinstance(a,list) and isinstance(b,list):
+        return len(a)==len(b) and all(map(same_json,a,b))
+    if isinstance(a,dict) and isinstance(b,dict):
+        return a.keys()==b.keys() and all(same_json(a[k],b[k]) for k in a)
+    return isinstance(a,bool)==isinstance(b,bool) and a==b
+
+
 def validate_result(spec, text):
     if spec['benchmark']!='structured':
         return grade(spec['benchmark'],text)
     fields=spec['required']
+    types={'string':str,'integer':int,'boolean':bool,'array':list}
     try:
-        result=json.loads(text)
+        result=strict_json(text)
+        return [isinstance(result,dict) and type(result.get(k)) is types[t]
+                and (k not in spec['expected'] or same_json(result[k],spec['expected'][k]))
+                for k,t in fields.items()]
     except (ValueError,RecursionError):
         return [False]*len(fields)
-    types={'string':str,'integer':int,'boolean':bool,'array':list}
-    return [isinstance(result,dict) and type(result.get(k)) is types[t]
-            and (k not in spec['expected'] or result[k]==spec['expected'][k])
-            for k,t in fields.items()]
 
 
 def custom_plan(project_id, task, budget):
@@ -303,7 +313,9 @@ def _advance_in(store,rid):
 
 
 def advance(store,rid):
+    from .store import DatabaseBusy
     try:return _advance_in(store,rid)
+    except DatabaseBusy:raise # Nothing was reserved; the approved route stays active.
     except (ValueError,OSError,KeyError,TypeError,RecursionError):
         # A failed reservation transaction is rolled back; record a bounded,
         # non-sensitive stop reason. Do not retry a scope or provider mismatch.
@@ -321,7 +333,9 @@ def tick(store):
 def confirm_web(store, plan, approval):
     rid,_=_register(store,plan,approval,background=True)
     # No subprocess/model call in HTTP handler; reserve locally and return.
-    advance(store,rid)
+    from .store import DatabaseBusy
+    try:advance(store,rid)
+    except DatabaseBusy:pass # Already approved; the background worker reserves it.
     return route_status(store,rid)
 
 

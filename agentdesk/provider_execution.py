@@ -4,6 +4,7 @@ import hashlib,json,math,os,signal,subprocess,sys,threading,time,tomllib,uuid
 from pathlib import Path
 from .provider_transport import discover,command,binary_identity,usage,DIAGNOSTICS,MAX_PROMPT,MAX_RESULT
 from .handoff import CREDENTIAL
+from .safe_io import isolated_module
 from .model_routing import select_model, available
 from .registry import read_config,parse_definition
 from .doctor import effective,registration,fingerprint
@@ -289,29 +290,46 @@ class ProviderExecution:
             conn.execute('UPDATE provider_jobs SET adopted_at=? WHERE id=?',(now(),jid));self.store.event(conn,row['run_id'],row['task_id'],'provider_draft_adopted',{'job_id':jid,'review_note':review_note,'edited':report!=row['result'],'accepted_sha256':hashlib.sha256(report.encode()).hexdigest(),'verdict':verdict,'verified':False,'reviewed_by_owner':True,'owner_approved_step':approve_step});return {'task_status':status}
 
 
+def record_outcome(execution,job,*args,**kwargs):
+    """Keep a paid outcome while another local writer is busy; never repeats the call."""
+    from .store import DatabaseBusy
+    while True:
+        try:return execution.finish(job['id'],job['fence'],*args,**kwargs)
+        except DatabaseBusy:
+            # finish() rejects the outcome once the lease ends.
+            if execution.clock()>=job['lease_until']:raise
+            time.sleep(.2)
+
+
+def should_stop(execution,job):
+    from .store import DatabaseBusy
+    try:return execution.should_stop(job)
+    except DatabaseBusy:return False # Check again on the next poll; the deadline still applies.
+
+
 def run_child(execution,job,stop):
     manifest=json.loads(job['manifest']);payload={k:manifest[k] for k in ('provider','identity','prompt','model','timeout_seconds')};payload['auth_profile']=manifest.get('auth_profile','default');payload['parent_pid']=os.getpid();child=None
     deadline=time.monotonic()+job['timeout_seconds']+2
     try:
-        child=subprocess.Popen([sys.executable,'-I','-m','agentdesk.provider_transport'],cwd=Path(__file__).resolve().parent.parent,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True,env={'HOME':str(Path.home()),'USER':os.environ.get('USER',''),'PATH':'/usr/bin:/bin','PYTHONUTF8':'1'})
+        child=subprocess.Popen(isolated_module('agentdesk.provider_transport'),cwd=Path(__file__).resolve().parent.parent,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True,env={'HOME':str(Path.home()),'USER':os.environ.get('USER',''),'PATH':'/usr/bin:/bin','PYTHONUTF8':'1'})
         data=json.dumps(payload,ensure_ascii=False).encode()
         while True:
-            if stop.is_set() or execution.should_stop(job):
+            if stop.is_set() or should_stop(execution,job):
                 if child.poll() is None:os.killpg(child.pid,signal.SIGKILL)
-                child.communicate();execution.finish(job['id'],job['fence'],None,cancelled=True);return
+                child.communicate();record_outcome(execution,job,None,cancelled=True);return
             remaining=deadline-time.monotonic()
             if remaining<=0:
                 if child.poll() is None:os.killpg(child.pid,signal.SIGKILL)
-                child.communicate();execution.finish(job['id'],job['fence'],None,'Provider time limit reached; no retry');return
+                child.communicate();record_outcome(execution,job,None,'Provider time limit reached; no retry');return
             try:stdout,_=child.communicate(input=data,timeout=min(.25,remaining));break
             except subprocess.TimeoutExpired:data=None
         if child.returncode or len(stdout)>64_000:raise ValueError('Provider transport failed')
         envelope=json.loads(stdout)
-        if envelope.get('ok') is True:execution.finish(job['id'],job['fence'],envelope['result'])
+        if envelope.get('ok') is True:record_outcome(execution,job,envelope['result'])
         else:
             reason=DIAGNOSTICS.get(envelope.get('diagnostic'),'Provider returned no accepted draft.')
-            execution.finish(job['id'],job['fence'],{'usage':envelope.get('usage',{})},reason+' No automatic retry.')
-    except (OSError,ValueError,TypeError,KeyError):execution.finish(job['id'],job['fence'],None,'Provider transport failed; no automatic retry')
+            record_outcome(execution,job,{'usage':envelope.get('usage',{})},reason+' No automatic retry.')
+    except (OSError,ValueError,TypeError,KeyError):record_outcome(execution,job,None,'Provider transport failed; no automatic retry')
     finally:
         if child is not None and child.poll() is None:os.killpg(child.pid,signal.SIGKILL);child.communicate()
 

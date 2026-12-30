@@ -22,7 +22,7 @@ def digest(value):
     return hashlib.sha256(json.dumps(value,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
 
 
-def git(cwd,*args,index=None,input_bytes=None,allowed_codes=(0,)):
+def git(cwd,*args,index=None,input_bytes=None,allowed_codes=(0,),work_tree=None):
     if not GIT:raise ValueError('Git is required')
     env={'HOME':str(Path.home()),'PATH':'/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin',
          'LANG':'C','GIT_CONFIG_NOSYSTEM':'1','GIT_CONFIG_GLOBAL':os.devnull,
@@ -31,7 +31,8 @@ def git(cwd,*args,index=None,input_bytes=None,allowed_codes=(0,)):
     if index is not None:env['GIT_INDEX_FILE']=str(index)
     base=[GIT,'-c','core.hooksPath='+os.devnull,'-c','core.fsmonitor=false','-c','core.attributesFile='+os.devnull,
           '-c','protocol.file.allow=always','-c','submodule.recurse=false']
-    if args and args[0] in ('status','add','apply','diff','worktree','commit','fetch','ls-files'):
+    if work_tree is not None:base.append('--work-tree='+str(work_tree))
+    if args and args[0] in ('status','add','apply','diff','worktree','commit','fetch','ls-files','checkout-index'):
         # Git filters and included configuration can run local executables
         # during status, staging and checkout. Reject these before touching
         # the source/index, outside the provider sandbox.
@@ -196,6 +197,18 @@ def review_snapshot(storage,jid):
 
 def inspect(storage,jid):
     return review_snapshot(storage,jid)[0]
+
+def materialize_candidate(storage,jid,expected,target):
+    """Write exactly base plus the reviewed patch, without ignored workspace files."""
+    record,job,work=load(storage,jid);result,patch=review_snapshot(storage,jid)
+    if result['patch_sha256']!=expected:raise ValueError('Changes changed after review; inspect them again')
+    with tempfile.TemporaryDirectory(prefix='candidate-index-',dir=job) as tmp:
+        idx=Path(tmp)/'index'
+        git(work,'read-tree',record['plan']['manifest']['commit'],index=idx)
+        if patch:git(work,'apply','--cached','-',index=idx,input_bytes=patch)
+        # The target as work tree: attributes come from the candidate itself,
+        # not from an ignored .gitattributes in the agent's workspace.
+        git(work,'checkout-index','--all',index=idx,work_tree=target)
 
 def export_patch(storage,jid,expected):
     record,job,_=load(storage,jid);result,patch=review_snapshot(storage,jid)

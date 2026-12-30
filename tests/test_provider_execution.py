@@ -31,6 +31,23 @@ class ProviderTests(unittest.TestCase):
     def test_actual_subprocess_with_both_fake_clis(self):
         for provider in ('claude','codex'):
             j=self.plan(provider);self.q.action(j['id'],'approve',j['fingerprint']);claimed=self.q.claim();run_child(self.q,claimed,threading.Event());self.assertEqual(self.q.detail(j['id'])['status'],'succeeded');self.assertEqual(self.q.detail(j['id'])['draft'],'Synthetic provider draft');self.assertEqual(self.task()['status'],'pending')
+    def test_paid_answer_survives_a_busy_database(self):
+        import sqlite3
+        j=self.plan();self.q.action(j['id'],'approve',j['fingerprint']);claimed=self.q.claim()
+        writer=sqlite3.connect(self.s.path,check_same_thread=False);self.addCleanup(writer.close)
+        finish=self.q.finish;calls=[]
+        def busy_first(*args,**kwargs):
+            calls.append(args)
+            if len(calls)==1:
+                writer.execute('BEGIN IMMEDIATE');timer=threading.Timer(.5,writer.rollback);timer.start();self.addCleanup(timer.join)
+            return finish(*args,**kwargs)
+        with patch('agentdesk.store.BUSY_TIMEOUT',.05),patch.object(self.q,'finish',busy_first):run_child(self.q,claimed,threading.Event())
+        detail=self.q.detail(j['id']);self.assertGreater(len(calls),1);self.assertEqual(detail['status'],'succeeded');self.assertEqual(detail['draft'],'Synthetic provider draft');self.assertEqual(detail['usage']['input_tokens'],42)
+    def test_busy_cancellation_check_does_not_kill_the_paid_call(self):
+        from agentdesk.store import DatabaseBusy
+        j=self.plan();self.q.action(j['id'],'approve',j['fingerprint']);claimed=self.q.claim()
+        with patch.object(self.q,'should_stop',side_effect=[DatabaseBusy('busy')]+[False]*200):run_child(self.q,claimed,threading.Event())
+        self.assertEqual(self.q.detail(j['id'])['status'],'succeeded')
     def test_owner_adopts_and_dependency_handoff(self):
         j=self.plan();self.q.action(j['id'],'approve',j['fingerprint']);claimed=self.q.claim();self.q.finish(j['id'],claimed['fence'],{'draft':'Synthetic draft','usage':{}});detail=self.q.detail(j['id']);self.q.adopt(j['id'],'Owner corrected result','Checked fixture','',detail['task_attempt']);t=self.task();self.assertEqual(t['status'],'awaiting_approval');self.s.transition(t['id'],'approve',expected_attempt=t['attempt']);new=self.plan('codex','produce',True);self.assertIn('Owner corrected result',new['manifest']['prompt']);self.assertRaises(ValueError,self.q.adopt,j['id'],'again','note','',detail['task_attempt'])
     def test_same_confirmation_is_idempotent_and_cancel_preserves_reported_usage(self):

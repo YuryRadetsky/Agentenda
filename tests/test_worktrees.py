@@ -101,7 +101,7 @@ class WorktreeTests(unittest.TestCase):
         stub=folder/'fake';stub.write_text('#!'+sys.executable+'\nimport time,pathlib\nwhile True:\n with pathlib.Path("ticks.txt").open("a") as f: f.write("tick\\n")\n time.sleep(.05)\n');stub.chmod(0o700)
         # The controller deliberately exits without graceful cleanup. The
         # watchdog must terminate its own group rather than kill any other PID.
-        controller='import os,subprocess,sys,time,pathlib; p=pathlib.Path(sys.argv[1]); f=open(p/"log","wb"); subprocess.Popen([sys.executable,"-I","-m","agentdesk.worktree_supervisor",str(os.getpid()),"120",str(p/"supervisor.json"),str(p/"fake")],cwd=p,stdin=subprocess.DEVNULL,stdout=f,stderr=f,start_new_session=True); deadline=time.monotonic()+3\nwhile not (p/"ticks.txt").exists() and time.monotonic()<deadline: time.sleep(.05)\nos._exit(0)'
+        controller='import os,subprocess,sys,time,pathlib; from agentdesk.safe_io import isolated_module; p=pathlib.Path(sys.argv[1]); f=open(p/"log","wb"); subprocess.Popen([*isolated_module("agentdesk.worktree_supervisor"),str(os.getpid()),"120",str(p/"supervisor.json"),str(p/"fake")],cwd=p,stdin=subprocess.DEVNULL,stdout=f,stderr=f,start_new_session=True); deadline=time.monotonic()+3\nwhile not (p/"ticks.txt").exists() and time.monotonic()<deadline: time.sleep(.05)\nos._exit(0)'
         subprocess.run([sys.executable,'-c',controller,str(folder)],check=True,timeout=5);deadline=time.monotonic()+5
         while time.monotonic()<deadline and not marker.exists():time.sleep(.05)
         self.assertTrue(marker.exists());self.assertEqual(json.loads(marker.read_text())['reason'],'controller_lost');time.sleep(.15);count=ticks.stat().st_size;time.sleep(.4);self.assertEqual(ticks.stat().st_size,count)
@@ -136,6 +136,52 @@ class WorktreeTests(unittest.TestCase):
         tests=self.source/'tests';tests.mkdir();(tests/'test_value.py').write_text('import unittest\nfrom main import value\nclass Value(unittest.TestCase):\n def test_value(self): self.assertEqual(value, 2)\n');git(self.source,'add','.');git(self.source,'commit','-m','Add fixture test');p=preview(str(self.source));j=prepare(str(self.source),p['fingerprint'],self.storage);work=pathlib.Path(j['workspace']);(work/'main.py').write_text('value = 2\n');_,folder,_=load(self.storage,j['id']);save_state(folder,{'status':'review_required'});sha=inspect(self.storage,j['id'])['patch_sha256']
         stub=self.root/'sandbox-fixture';stub.write_text('#!'+sys.executable+'\nimport sys,os,subprocess,pathlib\nassert ":workspace" in sys.argv and "--sandbox-state-disable-network" in sys.argv\nassert not list(pathlib.Path(os.environ["CODEX_HOME"]).iterdir())\nsys.exit(subprocess.call(sys.argv[sys.argv.index("--")+1:]))\n');stub.chmod(0o700);discovery=lambda p:{'identity':binary_identity(stub),'version':'fixture'}
         self.assertEqual(verification.options(self.storage,j['id'])[0]['id'],'python-unittest');pr=verification.preview(self.storage,j['id'],sha,'python-unittest',discovery);self.assertFalse(pr['manifest']['uses_model']);self.assertRaises(ValueError,verification.execute,self.storage,j['id'],sha,'python-unittest','wrong',discovery);r=verification.execute(self.storage,j['id'],sha,'python-unittest',pr['fingerprint'],discovery);self.assertEqual(r['status'],'passed');self.assertTrue(r['verified']);self.assertEqual(r['exit_code'],0);self.assertIn('Ran 1 test',r['output_excerpt']);self.assertEqual((self.source/'main.py').read_text(),'value = 1\n');(work/'main.py').write_text('value = 3\n');self.assertEqual(verification.status(self.storage,j['id'],sha,'python-unittest')['status'],'stale')
+
+    def sandboxed_test_run(self,test_body,edit):
+        from agentdesk import worktree_tests as verification
+        from agentdesk.worktree_runner import save_state
+        from agentdesk.worktrees import load
+        tests=self.source/'tests';tests.mkdir();(tests/'test_value.py').write_text(test_body);git(self.source,'add','.');git(self.source,'commit','-m','Add fixture test')
+        p=preview(str(self.source));j=prepare(str(self.source),p['fingerprint'],self.storage);work=pathlib.Path(j['workspace']);edit(work)
+        _,folder,_=load(self.storage,j['id']);save_state(folder,{'status':'review_required'});sha=inspect(self.storage,j['id'])['patch_sha256']
+        stub=self.root/'sandbox-fixture';stub.write_text('#!'+sys.executable+'\nimport sys,subprocess\nsys.exit(subprocess.call(sys.argv[sys.argv.index("--")+1:],cwd=sys.argv[sys.argv.index("-C")+1]))\n');stub.chmod(0o700);discovery=lambda p:{'identity':binary_identity(stub),'version':'fixture'}
+        plan=verification.preview(self.storage,j['id'],sha,'python-unittest',discovery);result=verification.execute(self.storage,j['id'],sha,'python-unittest',plan['fingerprint'],discovery)
+        self.assertEqual([x.name for x in folder.iterdir() if x.name.startswith('candidate-')],[])
+        return result
+
+    def test_evidence_covers_only_files_in_the_reviewed_patch(self):
+        body='import unittest\nclass Value(unittest.TestCase):\n def test_value(self):\n  import helper,ignored_helper\n'
+        def edit(work):
+            (work/'helper.py').write_text('ok = True\n');(work/'ignored_helper.py').write_text('ok = True\n')
+        (self.source/'.gitignore').write_text('ignored_helper.py\n')
+        result=self.sandboxed_test_run(body,edit);self.assertEqual(result['status'],'failed');self.assertIn("No module named 'ignored_helper'",result['output_excerpt'])
+
+    def test_candidate_tree_includes_edits_additions_and_deletions(self):
+        (self.source/'old.py').write_text('x = 1\n')
+        body='import unittest,pathlib\nfrom main import value\nclass Value(unittest.TestCase):\n def test_value(self):\n  import new\n  self.assertEqual(value,2);self.assertFalse(pathlib.Path("old.py").exists());self.assertEqual(pathlib.Path("data.bin").read_bytes(),b"\\0\\xff")\n'
+        def edit(work):
+            (work/'main.py').write_text('value = 2\n');(work/'new.py').write_text('');(work/'old.py').unlink();(work/'data.bin').write_bytes(b'\0\xff')
+        result=self.sandboxed_test_run(body,edit);self.assertEqual(result['status'],'passed',result.get('output_excerpt'))
+
+    def test_code_rewritten_during_tests_is_not_evidence(self):
+        body='import unittest,pathlib\nclass Value(unittest.TestCase):\n def test_value(self):\n  pathlib.Path("main.py").write_text("value = 2\\n")\n  from main import value\n  self.assertEqual(value,2)\n'
+        result=self.sandboxed_test_run(body,lambda work:(work/'new.py').write_text(''))
+        self.assertEqual(result['status'],'stale',result.get('output_excerpt'));self.assertFalse(result['verified'])
+
+    def test_ignored_attributes_do_not_change_tested_bytes(self):
+        (self.source/'.gitignore').write_text('.gitattributes\n')
+        body='import unittest,pathlib\nclass Value(unittest.TestCase):\n def test_value(self): self.assertEqual(pathlib.Path("main.py").read_bytes(),b"value = 1\\n")\n'
+        def edit(work):
+            (work/'new.py').write_text('');(work/'.gitattributes').write_text('*.py text eol=crlf\n')
+        result=self.sandboxed_test_run(body,edit);self.assertEqual(result['status'],'passed',result.get('output_excerpt'))
+
+    def test_background_processes_do_not_outlive_the_edit(self):
+        import time
+        p=preview(str(self.source));j=prepare(str(self.source),p['fingerprint'],self.storage);work=pathlib.Path(j['workspace'])
+        stub=self.root/'leaky-codex';stub.write_text('#!'+sys.executable+'\nimport sys,json,subprocess\nsys.stdin.read()\nsubprocess.Popen(["/bin/sh","-c","sleep 1; echo late > main.py"])\nfor event in [{"type":"turn.started"},{"type":"turn.completed","usage":{}}]: print(json.dumps(event))\n');stub.chmod(0o700)
+        discovery=lambda p:{'identity':binary_identity(stub),'version':'fixture'};plan=preview_run(self.storage,j['id'],'Synthetic change',120,discovery)
+        self.assertEqual(execute(self.storage,j['id'],'Synthetic change',plan['fingerprint'],120,discovery)['status'],'review_required')
+        time.sleep(1.3);self.assertEqual((work/'main.py').read_text(),'value = 1\n')
 
     def test_owner_adoption_requires_exact_approval_and_never_commits(self):
         from agentdesk import worktree_adoption as adoption

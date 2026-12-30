@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Start provider, editor, test, review and hook processes from a source checkout without installing the package.
+- Reject duplicate keys, non-finite numbers and mistyped nested values when validating JSON answers.
+- Run offline tests on a clean copy of the base plus the reviewed patch, so ignored workspace files cannot affect the evidence. The copy has no Git metadata.
+- Stop background processes left in the process group before inspecting changes or recording evidence.
+- Keep a paid answer and its reported usage while another local writer holds the database; a busy database no longer stops an approved route.
+
 ## 0.1.0-alpha.31 — P0 reliability developer preview
 
 - One durable adaptive text engine for CLI and the local web workspace, with exact preview approval, atomic reservations, persistent attempt lineage, bounded handoff, and explicit owner acceptance of validated results.

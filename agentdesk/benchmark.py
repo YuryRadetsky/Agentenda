@@ -1,6 +1,6 @@
 """Fixed bilingual UI, aggregation and assignment checks. No model-based grading."""
 from itertools import permutations
-import json
+from .safe_io import strict_json
 
 CASES = (
     ('buttons','copywriter','Перевод кнопок','Переведи на английский три подписи кнопок «Повторить», «Отменить», «Открыть отчёт». Верни только три строки.'),
@@ -23,7 +23,7 @@ def grade(key, text):
         return [len(lines)==3]+[i<len(lines) and lines[i].strip() in allowed for i,allowed in
             enumerate(({'retry','try again','repeat'},{'cancel'},{'open report','open the report'}))]
     try:
-        obj=json.loads(text)
+        obj=strict_json(text)
     except (ValueError,RecursionError):
         obj=None
     if not isinstance(obj,dict):return [False]*4

@@ -78,6 +78,13 @@ CREATE TABLE IF NOT EXISTS events(
 );
 """
 
+BUSY_TIMEOUT=10
+
+
+class DatabaseBusy(ValueError):
+    """Another writer held the database; the same local transaction may be retried."""
+
+
 class Store:
     def __init__(self,path:Path):
         self.path=path.expanduser().absolute()
@@ -185,7 +192,7 @@ class Store:
     @contextmanager
     def connection(self,write=False):
         self._check_database_files()
-        try:conn=sqlite3.connect(self.path.as_uri()+"?mode=rw",timeout=10,uri=True)
+        try:conn=sqlite3.connect(self.path.as_uri()+"?mode=rw",timeout=BUSY_TIMEOUT,uri=True)
         except sqlite3.Error:
             raise ValueError("Cannot open verified database; check integrity and permissions") from None
         try:
@@ -197,8 +204,10 @@ class Store:
             yield conn
             self._check_database_files()
             if write:conn.commit()
-        except sqlite3.Error:
+        except sqlite3.Error as exc:
             conn.rollback()
+            if getattr(exc,"sqlite_errorcode",0)&255 in (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED):
+                raise DatabaseBusy("Database is busy; try again") from None
             # Do not expose SQL, prompt values, local paths or tracebacks
             # through the database error text used by API/worker diagnostics.
             raise ValueError("Database operation failed; check integrity and concurrent access") from None
