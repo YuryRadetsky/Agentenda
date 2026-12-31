@@ -306,6 +306,30 @@ class HomeScreenTests(unittest.TestCase):
             await setNotices(false);console.log(JSON.stringify([refused,kept,allowed,on,noticesOn(),shown.length]));})();""")
         self.assertEqual(found, [False, False, True, True, False, 1])
 
+    def test_the_team_map_fits_any_number_of_agents_and_any_window(self):
+        bad = self.node(section('function teamLayout(', 'function orbitWorkspace(') + """
+            const bad=[];
+            for(const [w,h] of [[1500,700],[930,585],[600,900],[360,480]])for(let n=1;n<=70;n++){
+                const small=w<700&&n>=10,card=small?[82,68]:[144,92],main=small?[140,110]:[174,118];
+                const map=teamLayout(n,w,h,card,main),where=[w,h,n].join();
+                const boxes=[{...map.main,w:main[0],h:main[1]},...map.points.map(p=>({...p,w:card[0],h:card[1]}))];
+                if(map.points.length!==n)bad.push(where+" count");
+                boxes.forEach((a,i)=>{
+                    if(a.x-a.w/2<0||a.y-a.h/2<0||a.x+a.w/2>map.width||a.y+a.h/2>map.height)bad.push(where+" outside");
+                    boxes.slice(i+1).forEach(b=>{if(Math.abs(a.x-b.x)<(a.w+b.w)/2+8&&Math.abs(a.y-b.y)<(a.h+b.h)/2+8)bad.push(where+" overlap");});
+                });
+                // In rows a line runs between the cards, never behind somebody else's.
+                for(const p of map.points)if(p.gate!==undefined)for(const b of boxes.slice(1)){
+                    const inside=(x1,x2,y1,y2)=>Math.max(x1,x2)>b.x-b.w/2&&Math.min(x1,x2)<b.x+b.w/2&&Math.max(y1,y2)>b.y-b.h/2&&Math.min(y1,y2)<b.y+b.h/2;
+                    if(inside(map.main.x,map.main.x,map.main.y,p.gate)||inside(map.main.x,p.x,p.gate,p.gate)||(b.x!==p.x||b.y!==p.y)&&inside(p.x,p.x,p.gate,p.y))bad.push(where+" hidden line");
+                }
+            }
+            const wide=teamLayout(32,1500,700,[144,92],[174,118]),tall=teamLayout(32,600,900,[144,92],[174,118]);
+            if(Math.min(930/teamLayout(32,930,585,[144,92],[174,118]).width,585/teamLayout(32,930,585,[144,92],[174,118]).height)<.7)bad.push("32 agents are unreadable");
+            if(wide.width/wide.height<1.5||tall.width/tall.height>1)bad.push("does not follow the window");
+            console.log(JSON.stringify([...new Set(bad)].slice(0,12)));""")
+        self.assertEqual(bad, [])
+
     def test_a_running_session_is_not_listed_twice(self):
         rows = self.node(section('function liveBesideWorks(', 'async function loadWorks(') + """console.log(JSON.stringify(
             liveBesideWorks([{key:'a'},{key:'b',team:true},{key:'c'}],[{session_id:'a'},{session_id:'b'}]).map(x=>x.key)))""")

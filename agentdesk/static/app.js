@@ -2512,6 +2512,40 @@ function providerGraph(s,caption){
     return put(root,head,stage,el("p","mini",DeskI18n.t("Модели из команд запуска. Кэш входит во входные токены. Нажми на агента, чтобы открыть ответ.")));
 }
 
+// A small team stands in a circle; a bigger one in rows that follow the shape of the window.
+function teamLayout(n,width,height,[cw,ch],[mw,mh]){
+    if(n<10){
+        const coords=Array.from({length:n},(_,i)=>i*2*Math.PI/n).map(angle=>[Math.sin(angle)*Math.max(.7,Math.min(1.9,width/height)),-Math.cos(angle)]);
+        const near=(a,b,w,h)=>Math.abs(a[0]-b[0])<w&&Math.abs(a[1]-b[1])<h;
+        let r=180;
+        while(coords.some((a,i)=>near(a,[0,0],((cw+mw)/2+30)/r,((ch+mh)/2+30)/r)||coords.slice(i+1).some(b=>near(a,b,(cw+14)/r,(ch+14)/r))))r*=1.05;
+        const halfW=Math.max(mw/2,...coords.map(([x])=>Math.abs(x)*r+cw/2))+14,halfH=Math.max(mh/2,...coords.map(([,y])=>Math.abs(y)*r+ch/2))+14;
+        return {width:halfW*2,height:halfH*2,main:{x:halfW,y:halfH},points:coords.map(([x,y])=>({x:halfW+x*r,y:halfH+y*r}))};
+    }
+    const stepX=cw+16,stepY=ch+34,mainY=mh+34;
+    let best;
+    // An even row leaves a free gutter in the middle for the line from the main agent.
+    for(let cols=2;cols-2<=n;cols+=2){
+        const other=Math.ceil((n-cols+2)/cols),w=cols*stepX+12,h=other*stepY+mainY+12,fit=Math.min(width/w,height/h);
+        if(!best||fit>best.fit)best={cols,other,w,h,fit};
+    }
+    const {cols,other,w,h}=best,above=Math.floor(other/2),cx=w/2,cy=6+above*stepY+mainY/2,points=[];
+    for(let row=0;row<=other;row++){
+        if(row===above){
+            for(let i=0;i<cols-2;i++)points.push({x:cx+(i-(cols-1)/2+(i<cols/2-1?0:2))*stepX,y:cy,gate:cy+mainY/2});
+            continue;
+        }
+        const y=row<above?6+(row+.5)*stepY:cy+mainY/2+(row-above-.5)*stepY,count=Math.min(cols,n-points.length);
+        for(let i=0;i<count;i++)points.push({x:cx+(i-(count-1)/2)*stepX,y,gate:y+(row<above?1:-1)*stepY/2});
+    }
+    return {width:w,height:h,main:{x:cx,y:cy},points};
+}
+function teamWire(from,to){
+    if(to.gate===undefined){const mid=(from.y+to.y)/2;return `M${from.x} ${from.y} C${from.x} ${mid} ${to.x} ${mid} ${to.x} ${to.y}`;}
+    const side=Math.sign(to.x-from.x),r=Math.min(12,Math.abs(to.x-from.x)/2),up=Math.sign(to.gate-from.y),on=Math.sign(to.y-to.gate);
+    return side?`M${from.x} ${from.y} V${to.gate-up*r} Q${from.x} ${to.gate} ${from.x+side*r} ${to.gate} H${to.x-side*r} Q${to.x} ${to.gate} ${to.x} ${to.gate+on*r} V${to.y}`
+        :`M${from.x} ${from.y} V${to.y}`;
+}
 function orbitWorkspace(r){
     const sessions=r.projects.flatMap(p=>p.sessions.map(s=>({p,s}))).filter(({s})=>s.agents.length);
     const runs=new Map();
@@ -2542,7 +2576,9 @@ function orbitWorkspace(r){
     }
     const head=put(el("div","orbit-heading"),put(el("div"),el("h1","",DeskI18n.t("Команда ")+s.provider),caption),modes);
     const stage=el("div","orbit-stage");
-    const svg=inkShape(stage,"svg",{class:"orbit-svg",role:"group",preserveAspectRatio:"xMidYMid meet"});
+    // Safari misplaces HTML inside SVG, so the cards lie beside the lines on one moving plane.
+    const view=el("div","orbit-svg"),plane=el("div","orbit-plane"),svg=inkShape(plane,"svg",{class:"orbit-lines","aria-hidden":"true"});
+    view.setAttribute("role","group");stage.append(put(view,plane));
     const stats=el("div","orbit-stats");
     const groups=[
         ["attention",DeskI18n.t("Внимание"),["failed","stale"]],
@@ -2595,71 +2631,55 @@ function orbitWorkspace(r){
     stage.prepend(preview);
     const ordered=[...s.agents].sort((a,b)=>a.id.localeCompare(b.id));
     const points=new Map(),buttons=new Map();
-    const lines=inkShape(svg,"g",{class:"orbit-wires","aria-hidden":"true"});
+    const lines=inkShape(svg,"g",{class:"orbit-wires"});
+    const compact=window.innerWidth<820&&ordered.length>=10,cardSize=compact?[82,68]:[144,92],mainSize=compact?[140,110]:[174,118];
+    view.classList.toggle("compact",compact);
     for(const a of [null,...ordered]){
-        const compact=window.innerWidth<820 && ordered.length>=10;
-        const id=a?.id||s.session_id, w=compact?(a?82:140):(a?144:174),h=compact?(a?68:110):(a?92:118);
-        svg.classList.toggle("compact",compact);
-        const frame=inkShape(svg,"foreignObject",{width:w,height:h});
+        const id=a?.id||s.session_id,[w,h]=a?cardSize:mainSize;
         const node=radialNode(a,s);
         node.dataset.agent="map:"+id;
         node.setAttribute("aria-haspopup","dialog");
         node.onclick=()=>a?showAgent(a,s):mainAgent(s);
         node.addEventListener("focus",()=>inspect(a));
         node.addEventListener("pointerenter",e=>{if(e.pointerType==="mouse"&&!e.buttons)inspect(a);});
-        frame.append(node);
-        buttons.set(id,{frame,node,w,h});
+        node.style.width=w+"px";node.style.height=h+"px";
+        plane.append(node);
+        buttons.set(id,{node,w,h});
     }
-    function layout(portrait){
-        const n=ordered.length;
-        // Space neighbouring rectangles on an ellipse, then enlarge until every pair clears.
-        const compact=portrait && n>=10;
-        const side=Math.ceil((n-8)/2);
-        const rx=compact?135:portrait?210:523,ry=compact?Math.max(160,(side+1)*38):portrait?340:286;
-        const coords=ordered.map((a,i)=>{
-            if(compact){
-                // Keep names readable around a clear central area in narrow windows.
-                if(i<4)return {id:a.id,x:-rx+90*i,y:-ry};
-                if(i<4+side)return {id:a.id,x:rx,y:ry*(2*(i-3)/(side+1)-1)};
-                if(i<8+side)return {id:a.id,x:rx-90*(i-4-side),y:ry};
-                return {id:a.id,x:-rx,y:ry*(1-2*(i-7-side)/(n-7-side))};
-            }
-            const angle=i*2*Math.PI/n;
-            return {id:a.id,x:rx*Math.sin(angle),y:-ry*Math.cos(angle)};
-        });
-        let scale=n<=5?.64:n<=9?.8:1;
-        for(let i=0;i<n;i++){
-            const a=coords[i],b=coords[(i+1)%n];
-            if(!compact&&n>1)scale=Math.max(scale,Math.min(154/Math.abs(a.x-b.x),102/Math.abs(a.y-b.y)));
-        }
-        const cx=n===1?260:rx*scale+(compact?46:86),cy=ry*scale+(compact?39:62);
-        points.clear();points.set(s.session_id,{x:cx,y:cy});
-        for(const c of coords)points.set(c.id,{x:cx+c.x*scale,y:cy+c.y*scale});
-        for(const [id,{frame,w,h}] of buttons){
+    camera=bindOrbit(view,plane,zoom=>{percent.textContent=Math.round(zoom*100)+"%";});
+    function layout(){
+        const {clientWidth:width,clientHeight:height}=view;
+        if(!width||!height)return;
+        const map=teamLayout(ordered.length,width,height,cardSize,mainSize);
+        points.clear();points.set(s.session_id,map.main);
+        ordered.forEach((a,i)=>points.set(a.id,map.points[i]));
+        for(const [id,{node,w,h}] of buttons){
             const {x,y}=points.get(id);
-            frame.setAttribute("x",x-w/2);frame.setAttribute("y",y-h/2);
+            node.style.left=x-w/2+"px";node.style.top=y-h/2+"px";
         }
+        svg.setAttribute("width",map.width);svg.setAttribute("height",map.height);
         lines.replaceChildren();
         for(const a of ordered){
             if(a.relationship==="unlinked")continue;
-            const start=points.get(a.parent_id||s.session_id),end=points.get(a.id);
+            const parent=a.parent_id&&a.parent_id!==s.session_id?a.parent_id:null,start=points.get(parent||s.session_id),end=points.get(a.id);
             if(!start)continue;
-            const mid=(start.y+end.y)/2;
-            const path=inkShape(lines,"path",{d:"M"+start.x+" "+start.y+" C"+start.x+" "+mid+" "+end.x+" "+mid+" "+end.x+" "+end.y,
-                class:!liveError&&a.status==="recorded"?"flow":"","vector-effect":"non-scaling-stroke"});
+            const path=inkShape(lines,"path",{d:teamWire(start,parent?{x:end.x,y:end.y}:end),
+                class:!liveError&&a.status==="recorded"?"flow":""});
             if(["failed","stale"].includes(a.status))path.classList.add("problem");
-            const highlight=on=>path.classList.toggle("lit",on);
+            // Neighbours share a stretch of line, so the lit one goes on top.
+            const highlight=on=>{path.classList.toggle("lit",on);if(on)lines.append(path);};
             const {node}=buttons.get(a.id);
             node.onpointerenter=node.onfocus=()=>highlight(true);
             node.onpointerleave=node.onblur=()=>highlight(false);
         }
-        const key=s.session_id+":"+portrait+":"+n;
+        lines.append(...lines.querySelectorAll(".problem,.flow"));
+        const key=[s.session_id,ordered.length,Math.round(map.width),Math.round(map.height)].join(":");
         if(!cameras.has(key))cameras.set(key,{zoom:1,x:0,y:0});
-        const state=cameras.get(key);
-        camera=bindOrbit(svg,cx*2,cy*2,state,()=>{percent.textContent=Math.round(state.zoom*100)+"%";});
+        camera.show(map.width,map.height,cameras.get(key));
     }
     inspect(ordered.find(a=>["failed","stale"].includes(a.status))||ordered.find(a=>a.status==="recorded")||null);
-    layout(window.innerWidth<820);
+    queueMicrotask(layout);                      // as soon as the page has it, then on every resize
+    new ResizeObserver(layout).observe(view);
     return root;
 }
 
@@ -2700,26 +2720,29 @@ function radialNode(a,s){
         el("span","orbit-model",modelLabel));
 }
 
-// The viewBox is the only camera transform. Pointer positions are in client pixels.
-function bindOrbit(svg,baseWidth,baseHeight,state,changed){
+// The plane transform is the only camera. Pointer positions are in client pixels.
+function bindOrbit(view,plane,changed){
+    let baseWidth=1,baseHeight=1,state={zoom:1,x:0,y:0};
     const points=new Map();
     const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
     const limit=z=>clamp(z,.5,4);
     let dragging=false,blockClick=false;
-    svg.setAttribute("tabindex","0");
-    if(!svg.hasAttribute("aria-label"))svg.setAttribute("aria-label",DeskI18n.t("Карта команды. Стрелки перемещают карту, плюс и минус меняют масштаб, ноль возвращает исходный вид."));
+    view.setAttribute("tabindex","0");
+    if(!view.hasAttribute("aria-label"))view.setAttribute("aria-label",DeskI18n.t("Карта команды. Стрелки перемещают карту, плюс и минус меняют масштаб, ноль возвращает исходный вид."));
     function draw(x,y,z){
         const w=baseWidth/z,h=baseHeight/z;
         // Keep enough of the map within reach even after a large fling.
         state.zoom=z;
         state.x=clamp(x,-.75*w,baseWidth-.25*w);
         state.y=clamp(y,-.75*h,baseHeight-.25*h);
-        svg.setAttribute("viewBox",[state.x,state.y,w,h].join(" "));
-        changed?.();
+        const scale=fit()*z;
+        plane.style.transform=`translate(${view.clientWidth/2-(state.x+w/2)*scale}px,${view.clientHeight/2-(state.y+h/2)*scale}px) scale(${scale})`;
+        plane.style.setProperty("--scale",scale);
+        changed(z);
     }
-    function center(x,y){
-        draw(x-baseWidth/(2*state.zoom),y-baseHeight/(2*state.zoom),state.zoom);
-    }
+    // A small team is not blown up to fill a large window.
+    const fit=()=>Math.min(1.15,view.clientWidth/baseWidth,view.clientHeight/baseHeight);
+    function show(width,height,next){baseWidth=width;baseHeight=height;state=next;draw(state.x,state.y,state.zoom);}
     function reset(){draw(0,0,1);}
     function zoomBy(factor){
         const z=limit(state.zoom*factor);
@@ -2727,9 +2750,8 @@ function bindOrbit(svg,baseWidth,baseHeight,state,changed){
         draw(state.x+baseWidth*delta,state.y+baseHeight*delta,z);
     }
     function move(from,to,factor){
-        const r=svg.getBoundingClientRect();
-        // xMidYMid meet can letterbox the drawing on either axis.
-        const scale=Math.min(r.width/baseWidth,r.height/baseHeight);
+        const r=view.getBoundingClientRect();
+        const scale=fit();
         if(!scale)return;
         const cx=r.left+r.width/2,cy=r.top+r.height/2;
         const z=limit(state.zoom*factor);
@@ -2742,21 +2764,21 @@ function bindOrbit(svg,baseWidth,baseHeight,state,changed){
         if(!b)return a;
         return {x:(a.x+b.x)/2,y:(a.y+b.y)/2,distance:Math.max(4,Math.hypot(a.x-b.x,a.y-b.y))};
     }
-    svg.addEventListener("pointerdown",e=>{
+    view.addEventListener("pointerdown",e=>{
         if(e.button!==0||points.size>=2)return;
         if(!points.size)blockClick=false;
         points.set(e.pointerId,{x:e.clientX,y:e.clientY});
         // Capture on the button itself so a tap still activates its native click.
-        const target=e.target.closest(".orbit-node")||svg;
+        const target=e.target.closest(".orbit-node")||view;
         target.setPointerCapture(e.pointerId);
         if(points.size===2)dragging=blockClick=true;
     });
-    svg.addEventListener("pointermove",e=>{
+    view.addEventListener("pointermove",e=>{
         if(!points.has(e.pointerId))return;
         const before=gesture();
         if(!dragging&&Math.hypot(e.clientX-before.x,e.clientY-before.y)<5)return;
         dragging=blockClick=true;
-        svg.classList.add("is-panning");
+        view.classList.add("is-panning");
         points.set(e.pointerId,{x:e.clientX,y:e.clientY});
         const after=gesture();
         move(before,after,points.size===2?after.distance/before.distance:1);
@@ -2764,20 +2786,20 @@ function bindOrbit(svg,baseWidth,baseHeight,state,changed){
     function release(e){
         if(!points.delete(e.pointerId)||points.size)return;
         dragging=false;
-        svg.classList.remove("is-panning");
+        view.classList.remove("is-panning");
     }
-    for(const type of ["pointerup","pointercancel","lostpointercapture"])svg.addEventListener(type,release);
-    svg.addEventListener("click",e=>{
+    for(const type of ["pointerup","pointercancel","lostpointercapture"])view.addEventListener(type,release);
+    view.addEventListener("click",e=>{
         if(blockClick&&e.detail!==0){e.preventDefault();e.stopImmediatePropagation();}
     },true);
-    svg.addEventListener("wheel",e=>{
+    view.addEventListener("wheel",e=>{
         if(!e.ctrlKey&&!e.metaKey)return;
         e.preventDefault();
-        const unit=e.deltaMode===1?16:e.deltaMode===2?svg.clientHeight:1;
+        const unit=e.deltaMode===1?16:e.deltaMode===2?view.clientHeight:1;
         const at={x:e.clientX,y:e.clientY};
         move(at,at,Math.exp(-clamp(e.deltaY*unit,-200,200)*.005));
     },{passive:false});
-    svg.addEventListener("keydown",e=>{
+    view.addEventListener("keydown",e=>{
         if(e.ctrlKey||e.metaKey||e.altKey)return;
         const step=.09/state.zoom;
         switch(e.key){
@@ -2792,17 +2814,15 @@ function bindOrbit(svg,baseWidth,baseHeight,state,changed){
         }
         e.preventDefault();
     });
-    svg.addEventListener("focusin",e=>{
+    view.addEventListener("focusin",e=>{
         if(points.size||!e.target.matches(".orbit-node:focus-visible"))return;
-        const frame=e.target.closest("foreignObject");
-        if(!frame)return;
-        const b=frame.getBoundingClientRect(),r=svg.getBoundingClientRect();
+        view.scrollTo(0,0);                      // the browser scrolls to a focused card by itself
+        const b=e.target.getBoundingClientRect(),r=view.getBoundingClientRect();
         if(b.left<r.left||b.top<r.top||b.right>r.right||b.bottom>r.bottom){
             move({x:b.left+b.width/2,y:b.top+b.height/2},{x:r.left+r.width/2,y:r.top+r.height/2},1);
         }
     });
-    draw(state.x||0,state.y||0,limit(state.zoom||1));
-    return {zoomBy,reset,center};
+    return {zoomBy,reset,show};
 }
 
 // Compare observed intervals on one local time axis. Never extrapolate to now.

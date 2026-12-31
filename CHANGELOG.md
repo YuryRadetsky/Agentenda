@@ -18,6 +18,7 @@
 - Accept a result when project files were saved again or copied without content changes; this used to be reported as a conflict.
 - Open the browser when the source checkout is started with `Start Agentenda.command`, and explain a busy port instead of printing only a system error.
 - Continue a Claude Code session in Codex, or a Codex session in Claude Code, from the home screen or History. The project folder is found from the edited files, the conversation can be read first, and the original session is not changed.
+- See every subagent on the team map: it follows the size of the team and the window, and cards no longer drift away from their lines in Safari.
 - See on a session card that the Claude or Codex limit ran out and when it returns.
 - Get a browser notification when a code task needs your decision or has stopped; clicking it opens that task. Turn it on from a running task or in Settings.
 - Find Claude Code and Codex sessions on a new Sessions page by title or project, read them, continue them in the other app, or open one that already exists in both.

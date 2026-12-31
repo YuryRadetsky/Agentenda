@@ -534,10 +534,10 @@ button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-vis
 .crew-grid .crew-timeline.live-fold:not([open]) summary { margin:0; }
 .crew-grid .crew-modes button:focus-visible { outline-offset:0; }
 
-/* Each SVG foreignObject is the full touch target. Keep the focus ring inside. */
+/* The whole card is the touch target. Keep the focus ring inside. */
 .orbit-node {
   --orbit-dot:var(--muted);
-  position:relative; box-sizing:border-box; width:100%; height:100%; margin:0;
+  position:absolute; box-sizing:border-box; margin:0;
   display:flex; flex-direction:column; justify-content:center; align-items:center;
   gap:2px; padding:4px 6px; border:1px solid var(--line); border-radius:17px;
   color:var(--ink); background:var(--surface); text-align:center;
@@ -596,11 +596,13 @@ button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-vis
   background-image:radial-gradient(ellipse at center,color-mix(in srgb,var(--accent) 7%,transparent),transparent 60%),radial-gradient(var(--line) .85px,transparent 1px);
   background-size:100% 100%,18px 18px;
 }
-.orbit-svg { display:block; width:100%; height:max(430px,calc(100dvh - 248px)); cursor:grab; touch-action:none; user-select:none; }
+.orbit-plane { position:absolute; left:0; top:0; transform-origin:0 0; }
+.orbit-lines { display:block; overflow:visible; }
+.orbit-svg { position:relative; overflow:hidden; width:100%; height:max(430px,calc(100dvh - 248px)); cursor:grab; touch-action:none; user-select:none; }
 .orbit-svg:focus-visible { outline:2px solid var(--accent); outline-offset:-3px; border-radius:20px; }
 .orbit-svg.is-panning,.orbit-svg.is-panning * { cursor:grabbing; }
-.orbit-wires { fill:none; stroke:color-mix(in srgb,var(--ink) 28%,var(--surface)); stroke-width:1.15; }
-.orbit-wires .lit,.orbit-wires .flow { stroke:var(--accent); stroke-width:2; }
+.orbit-wires { fill:none; stroke:color-mix(in srgb,var(--ink) 28%,var(--surface)); stroke-width:calc(1.15px/var(--scale,1)); }
+.orbit-wires .lit,.orbit-wires .flow { stroke:var(--accent); stroke-width:calc(2px/var(--scale,1)); }
 @media(prefers-reduced-motion:no-preference) {
  .orbit-wires .flow { stroke-dasharray:6 6; animation:orbit-flow 1s linear infinite; }
 }
@@ -650,7 +652,7 @@ button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-vis
 .orbit-preview strong { font-size:14px; }
 .orbit-result { color:var(--accent); font-weight:550; }
 .orbit-task { flex:1; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; color:var(--muted); }
-.orbit-wires .problem { stroke:#d28839; stroke-width:1.75; }
+.orbit-wires .problem { stroke:#d28839; stroke-width:calc(1.75px/var(--scale,1)); }
 .orbit-node[data-state=attention] { border-color:#c78846; background:color-mix(in srgb,#d28839 9%,var(--surface)); }
 .orbit-node.inspected:not(.orbit-main) { box-shadow:inset 0 0 0 1px var(--accent); border-color:var(--accent); }
 .orbit-svg { height:max(480px,calc(100dvh - 315px)); }
