@@ -1684,6 +1684,8 @@ window.AgentDeskEnglish=Object.freeze({
   "Задача остановилась": "A task has stopped",
   "Сообщить, когда закончится": "Notify me when it finishes",
   "Уведомления о задачах": "Task notifications",
-  "Когда задача с кодом ждёт твоего решения или остановилась. Вкладка Agentenda должна быть открыта.": "When a code task needs your decision or has stopped. Keep an Agentenda tab open."
+  "Когда задача с кодом ждёт твоего решения или остановилась. Вкладка Agentenda должна быть открыта.": "When a code task needs your decision or has stopped. Keep an Agentenda tab open.",
+  "Лимит Claude закончился. Вернётся ": "Claude limit reached. Back ",
+  "Лимит Codex закончился. Вернётся ": "Codex limit reached. Back "
 });
 window.AgentDeskEnglishReady=true;

@@ -125,10 +125,17 @@ def _project(files, folders, cwd, home):
     return None
 
 
+def _spent(limits):
+    """When a used-up Codex limit returns; None while something is left."""
+    windows = [w for w in (limits.get('primary'), limits.get('secondary')) if isinstance(w, dict)]
+    return max((w['resets_at'] for w in windows if type(w.get('used_percent')) in (int, float) and w['used_percent'] >= 100
+                and type(w.get('resets_at')) is int), default=None)
+
+
 # shortcut: messages the owner edited away in Claude are kept in order, follow parentUuid when the history screen shows them.
 def _read(provider, session_id, home, path=None):
     messages, files, folders, cwd = [], [], [], None
-    title = origin = source = opened = None
+    title = origin = source = opened = limit = None
     for row in _rows(path or _log(provider, session_id, home)):
         title = _line(row.get('customTitle')) or title or _line(row.get('aiTitle'))
         origin = uuid_or_none(row.get('agentendaThread')) or origin
@@ -140,6 +147,9 @@ def _read(provider, session_id, home, path=None):
             if isinstance(row.get('cwd'), str):
                 cwd = cwd or row['cwd']
                 folders.append(row['cwd'])
+            if row.get('error') == 'rate_limit' and row.get('isApiErrorMessage') and not row.get('isSidechain'):
+                quota = row.get('quotaLimits')
+                limit = quota.get('resetsAt') if isinstance(quota, dict) else None
             if row.get('type') not in ('user', 'assistant') or any(
                     row.get(k) for k in ('isMeta', 'isSidechain', 'isCompactSummary', 'isApiErrorMessage')):
                 continue
@@ -154,6 +164,10 @@ def _read(provider, session_id, home, path=None):
                 source = source or body.get('source')
                 if path and isinstance(source, dict):
                     break                        # a subagent never gets a card, skip the rest of its log
+            elif body.get('type') == 'token_count':
+                limits = body.get('rate_limits')
+                if isinstance(limits, dict) and isinstance(limits.get('primary'), dict):   # other plans report no windows
+                    limit = _spent(limits)
             elif body.get('type') == 'task_started':
                 opened = len(messages) if str(body.get('turn_id')).startswith('external-import-turn') else None
             elif body.get('type') == 'task_complete' and opened is not None:
@@ -173,12 +187,15 @@ def _read(provider, session_id, home, path=None):
         text = _text(blocks)
         if role in ('user', 'assistant') and text:
             messages.append({'role': role, 'text': text, 'at': row.get('timestamp')})
+            if provider == 'claude' and role == 'assistant':
+                limit = None                     # it answered again
     cwd = cwd if isinstance(cwd, str) and cwd.startswith('/') else None
     files = sorted({os.path.normpath(os.path.join(cwd or '/', f)) for f in files if isinstance(f, str) and f})
     folders = [f for f in folders if isinstance(f, str) and f.startswith('/')]
     first = next((m['text'] for m in messages if m['role'] == 'user'), '')
     return {'provider': provider, 'session_id': session_id, 'cwd': cwd, 'messages': messages, 'files': files,
             'title': title or _line(first), 'origin': origin, 'helper': isinstance(source, dict),
+            'limit': limit if type(limit) is int else None,
             'project': _project(files, folders, cwd, Path(home).resolve())}
 
 
@@ -454,9 +471,11 @@ def _card(provider, path, home):
         hidden = session['helper'] or str(session['cwd']).startswith(('/private/tmp/', '/tmp/'))
         _CACHE[key] = version, None if hidden or not last else {
             'provider': provider, 'session_id': session['session_id'], 'title': session['title'], 'project': session['project'],
-            'cwd': session['cwd'], 'origin': session['origin'], 'last': last | {'text': ' '.join(MARKUP.sub('', last['text']).split())[:300]}}
+            'cwd': session['cwd'], 'origin': session['origin'], 'limit': session['limit'],
+            'last': last | {'text': ' '.join(MARKUP.sub('', last['text']).split())[:300]}}
     card = _CACHE[key][1]
-    return card and card | {'at': _time(card['last']['at']) or info.st_mtime, 'busy': time.time() - info.st_mtime < BUSY_SECONDS}
+    return card and card | {'at': _time(card['last']['at']) or info.st_mtime, 'busy': time.time() - info.st_mtime < BUSY_SECONDS,
+                          'limit': card['limit'] if (card['limit'] or 0) > time.time() else None}
 
 
 def listing(providers, home=None, hidden=()):
@@ -503,7 +522,7 @@ def listing(providers, home=None, hidden=()):
             for _, _, member in sorted(group, key=lambda x: x[:2], reverse=True):
                 if member['project'] not in hidden:
                     copies.setdefault(member['provider'], member['session_id'])
-            works.append({k: card[k] for k in ('provider', 'session_id', 'title', 'last', 'busy', 'at')}
+            works.append({k: card[k] for k in ('provider', 'session_id', 'title', 'last', 'busy', 'at', 'limit')}
                          | {'project': project, 'ids': [c['session_id'] for _, _, c in group],
                             'both': len(copies) > 1, 'copies': copies})
     return sorted(works, key=lambda w: w['at'], reverse=True)

@@ -309,6 +309,36 @@ class ListingTests(SessionTransferTests):
         self.claude(('assistant', '## Done\n\nRun `make`, **then** check C# code.\n\n| What | State |\n|---|---|\n| Tests | pass |', {}))
         self.assertEqual(self.works()[0]['last']['text'], 'Done Run make, then check C# code. What State Tests pass')
 
+    def test_a_claude_session_stopped_by_the_limit_says_when_it_returns(self):
+        soon = int(time.time()) + 3600
+        def stop(resets):
+            return ('assistant', [{'type': 'text', 'text': "You've hit your limit"}],
+                    {'isApiErrorMessage': True, 'error': 'rate_limit', 'quotaLimits': {'status': 'rejected', 'resetsAt': resets}})
+        ask, answer = ('user', 'Add a discount', {}), ('assistant', 'Done.', {})
+        for rows, expected in (((ask, stop(soon)), soon), ((ask, stop(soon), ask), soon),
+                               ((ask, stop(soon), answer), None),              # work went on
+                               ((ask, stop(int(time.time()) - 60)), None),     # the limit is back
+                               ((ask, stop('soon')), None),
+                               ((ask, ('assistant', "You've hit your limit", {})), None)):   # only words
+            with self.subTest(rows=rows):
+                transfer._CACHE.clear()
+                self.claude(*rows)
+                self.assertEqual(self.works()[0]['limit'], expected)
+
+    def test_a_codex_session_uses_its_last_known_limit(self):
+        now = int(time.time())
+        def used(first, second=5):
+            window = lambda percent, resets: None if percent is None else {'used_percent': percent, 'resets_at': resets}
+            return {'type': 'event_msg', 'payload': {'type': 'token_count', 'rate_limits': {
+                'primary': window(first, now + 3600), 'secondary': window(second, now + 90000)}}}
+        for rows, expected in (([used(100.0)], now + 3600), ([used(100.0), used(None, None)], now + 3600),
+                               ([used(100.0, 100.0)], now + 90000), ([used(100.0), used(3.0)], None), ([used(99.0)], None)):
+            with self.subTest(expected=expected, rows=len(rows)):
+                transfer._CACHE.clear()
+                path = self.codex(('user', 'Add a discount'))
+                path.write_text(path.read_text() + ''.join(json.dumps(r) + '\n' for r in rows))
+                self.assertEqual(self.works()[0]['limit'], expected)
+
     def test_the_newest_log_of_a_session_wins(self):
         newest = self.claude(('user', 'Newest', {}))
         old = self.home / '.claude/projects/other' / newest.name

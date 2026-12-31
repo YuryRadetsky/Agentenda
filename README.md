@@ -43,7 +43,7 @@ If something goes wrong, the task stops and explains why. An interrupted request
 
 ## Continue a session in the other app
 
-Hit a limit in Claude Code? Open a copy of the session in Codex with its conversation and project folder, or the other way round. The original session stays as it is, and you can close Agentenda afterwards.
+Hit a limit in Claude Code? The session card shows when it returns. Open a copy of the session in Codex with its conversation and project folder, or the other way round. The original session stays as it is, and you can close Agentenda afterwards.
 
 ![Sessions page with search and a button to continue in the other app](docs/images/sessions-en.png)
 

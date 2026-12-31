@@ -1930,6 +1930,7 @@ function workCard(work,catalog=false){
         catalog&&work.both?el("span","session-both",DeskI18n.t("Есть в Claude и Codex")):null,
         catalog?catalogMeta:el("div","home-meta",(work.both?DeskI18n.t("Есть в Claude и Codex, последнее в ")+workNames[work.provider]:workNames[work.provider])+" · "+when),
         el("div","home-detail work-last",(work.last.role==="user"?DeskI18n.t("Ты")+": ":"")+work.last.text),
+        work.limit?el("div","home-detail work-limit",(work.provider==="claude"?DeskI18n.t("Лимит Claude закончился. Вернётся "):DeskI18n.t("Лимит Codex закончился. Вернётся "))+timeLabel(new Date(work.limit*1000).toISOString())):null,
         !catalog&&place&&!work.both?folder:null,!catalog?put(el("div","home-meta"),history):null);
 
     let action=work.both?existingSessionActions(work):null;

@@ -871,6 +871,7 @@ button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-vis
 body:has(.home-start) #new-run { display:none; }
 .work-card { grid-template-columns:minmax(0,1fr) auto; }
 .work-last { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
+.work-limit { color:var(--amber); }
 .work-link { padding:4px 0; border:0; background:none; color:var(--accent); font-size:inherit; }
 .work-link:hover { text-decoration:underline; }
 .work-note,.work-history { grid-column:1/-1; display:grid; grid-template-columns:minmax(0,1fr); gap:10px; min-width:0; padding-top:12px; border-top:1px solid var(--line); font-size:14px; }
