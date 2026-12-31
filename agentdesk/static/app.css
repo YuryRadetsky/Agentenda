@@ -1120,3 +1120,4 @@ body:has(.home-start) #new-run { display:none; }
 @media(max-width:420px) {
   .launch-steps li { padding:8px; column-gap:5px; }
 }
+.workspace-card > .workspace-row:first-child { border-top:0; padding-top:0; }

@@ -263,6 +263,49 @@ class HomeScreenTests(unittest.TestCase):
         self.assertEqual(links, ['codex://threads/a1234567-0000-4000-8000-0123456789ab',
                                  'claude://resume?session=a1234567-0000-4000-8000-0123456789ab', '', ''])
 
+    def notices(self, script):
+        return self.node("""
+            const DeskI18n={t:x=>x},shown=[],opened=[],saved={},modal={open:false},$=()=>modal;
+            const localStorage={getItem:k=>saved[k]??null,setItem:(k,v)=>{saved[k]=v;}},window={focus:()=>opened.push("focus")};
+            const document={hasFocus:()=>focused};let focused=false,page="projects",answer="granted";
+            class Notification{constructor(title,o){Object.assign(this,o,{title});shown.push(this);}close(){}
+                static requestPermission(){return Promise.resolve(Notification.permission=answer);}}
+            Notification.permission="default";window.Notification=Notification;const toast=()=>{},render=()=>{};
+            const task=(state,more={})=>({key:"run/task",title:"Export",state,flow:{note:"Note"},open:()=>opened.push(state),...more});
+            """ + section('const noticesOn=', 'async function loadManagedLive(') + script)
+
+    def test_a_task_that_was_running_is_announced_once_when_it_needs_the_owner(self):
+        shown = self.notices("""
+            Notification.permission="granted";saved["desk.notices"]="on";
+            notifyTasks([task("attention")]);                    // already waiting when the page opened
+            const early=shown.length;
+            notifyTasks([task("active")]);notifyTasks([task("attention")]);notifyTasks([task("attention")]);
+            shown[0].onclick();
+            notifyTasks([task("active")]);notifyTasks([task("failed")]);
+            notifyTasks([task("active")]);notifyTasks([task("failed",{stopped:true})]);   // the owner pressed Stop
+            notifyTasks([task("active",{flow:null})]);notifyTasks([task("attention",{flow:null})]);
+            console.log(JSON.stringify([early,shown.map(n=>[n.title,n.body,n.tag]),opened]));""")
+        self.assertEqual(shown, [0, [['Нужно твоё решение', 'Export', 'run/task'], ['Задача остановилась', 'Export. Note', 'run/task']],
+                                 ['focus', 'attention']])
+
+    def test_no_notice_without_consent_or_while_the_owner_is_looking(self):
+        shown = self.notices("""
+            const finish=()=>{notifyTasks([task("active")]);notifyTasks([task("attention")]);return shown.length;};
+            const counts=[finish()];
+            Notification.permission="granted";counts.push(finish());
+            saved["desk.notices"]="on";focused=true;page="live";counts.push(finish());
+            page="projects";counts.push(finish());
+            modal.open=true;shown[0].onclick();
+            console.log(JSON.stringify([counts,opened]));""")
+        self.assertEqual(shown, [[0, 0, 0, 1], ['focus']])                 # an open window is never replaced
+
+    def test_turning_notices_on_asks_the_browser_and_respects_a_refusal(self):
+        found = self.notices("""
+            (async()=>{answer="denied";const refused=await setNotices(true),kept=noticesOn();
+            answer="granted";const allowed=await setNotices(true),on=noticesOn();
+            await setNotices(false);console.log(JSON.stringify([refused,kept,allowed,on,noticesOn(),shown.length]));})();""")
+        self.assertEqual(found, [False, False, True, True, False, 1])
+
     def test_a_running_session_is_not_listed_twice(self):
         rows = self.node(section('function liveBesideWorks(', 'async function loadWorks(') + """console.log(JSON.stringify(
             liveBesideWorks([{key:'a'},{key:'b',team:true},{key:'c'}],[{session_id:'a'},{session_id:'b'}]).map(x=>x.key)))""")

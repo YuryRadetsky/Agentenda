@@ -33,7 +33,7 @@ Created by Yury Radetsky · Apache 2.0 · Developer alpha 0.1.0-alpha.31
 1. **Describe.** Choose a project and write what should change.
 2. **Approve once.** One screen shows the steps, the request and time limits, the files, the exact request text and the test command. If something is missing, it explains why the start is blocked and lets you check again. Nothing runs before you agree.
 3. **Let it work.** The AI edits a separate copy, then your project's tests run offline. If they fail, it gets one repair attempt. When they pass, a separate request reviews the change.
-4. **Accept or reject.** Test results with their log, reviewer notes and the diff of each file are on one screen. Accepting puts the change into your project; you make the commit.
+4. **Accept or reject.** A notification can tell you when the task needs you. Test results with their log, reviewer notes and the diff of each file are on one screen. Accepting puts the change into your project; you make the commit.
 
 | Approve | Review and accept |
 | --- | --- |
@@ -106,7 +106,7 @@ The interface is available in English and Russian.
 
 ## Current limits
 
-- One code task runs at a time, and there are no completion notifications yet.
+- One code task runs at a time. Notifications come from the browser, so keep an Agentenda tab open.
 - A result can be accepted only while the project is on the commit the task started from and has no uncommitted changes.
 - If the AI changes existing tests, the run stops. New tests must go into new files.
 - Continuing a session relies on internal log formats of Claude Code and Codex, so an update of either app can break it. Very long conversations open in Claude Code without their beginning.

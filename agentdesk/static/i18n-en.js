@@ -1676,6 +1676,14 @@ window.AgentDeskEnglish=Object.freeze({
   "Не удалось прочитать переписку.": "Could not read the conversation.",
   "Загрузка…": "Loading…",
   "Твои сессии Claude и Codex": "Your Claude and Codex sessions",
-  " (отдельная копия)": " (separate copy)"
+  " (отдельная копия)": " (separate copy)",
+  "Браузер не разрешил уведомления. Разреши их для этой страницы в настройках браузера.": "The browser did not allow notifications. Allow them for this page in the browser settings.",
+  "Уведомления включены": "Notifications are on",
+  "Сообщим, когда задача закончится или остановится.": "You will be told when a task finishes or stops.",
+  "Включено. Если уведомление не появилось, разреши их браузеру в Системных настройках Mac.": "Turned on. If no notification appeared, allow them for the browser in Mac System Settings.",
+  "Задача остановилась": "A task has stopped",
+  "Сообщить, когда закончится": "Notify me when it finishes",
+  "Уведомления о задачах": "Task notifications",
+  "Когда задача с кодом ждёт твоего решения или остановилась. Вкладка Agentenda должна быть открыта.": "When a code task needs your decision or has stopped. Keep an Agentenda tab open."
 });
 window.AgentDeskEnglishReady=true;

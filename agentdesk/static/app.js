@@ -674,6 +674,11 @@ function settings(){
         providers.append(put(el("div","workspace-row"),put(el("div"),el("strong","",name),el("span","live-muted",detail)),put(el("label","native-switch"),toggle,el("span",""))));
     }
     root.append(providers);
+    const notices=el("input");notices.type="checkbox";notices.checked=noticesOn();notices.disabled=!window.Notification;notices.dataset.agent="notices";
+    notices.setAttribute("aria-label",DeskI18n.t("Уведомления о задачах"));
+    notices.onchange=async()=>{notices.checked=await setNotices(notices.checked);};
+    root.append(put(el("div","card workspace-card"),put(el("div","workspace-row"),put(el("div","workspace-root-info"),el("strong","",DeskI18n.t("Уведомления о задачах")),
+        el("span","live-muted",DeskI18n.t("Когда задача с кодом ждёт твоего решения или остановилась. Вкладка Agentenda должна быть открыта."))),put(el("label","native-switch"),notices,el("span","")))));
     const hooks=put(el("div","card workspace-card"),put(el("div","workspace-card-head"),put(el("div"),el("h2","",DeskI18n.t("События агентов в реальном времени")),el("p","sub",DeskI18n.t("Lifecycle hooks передают начало и завершение, без сохранения промптов. Подключение выполняется отдельно для каждого клиента.")))));
     for(const [provider,name] of [["claude","Claude Code"],["codex","Codex"]]){const toggle=el("input");toggle.type="checkbox";toggle.checked=!!ws.lifecycle_capture?.[provider];toggle.setAttribute("aria-label",DeskI18n.t("События ")+name);toggle.onchange=async()=>{try{await api("/api/workspace/lifecycle",{provider,enabled:toggle.checked});lifecycleReading=null;await refresh();toast(DeskI18n.t("Настройка сохранена"));}catch(e){toggle.checked=!toggle.checked;toast(e.message,true);}};hooks.append(put(el("div","workspace-row"),put(el("div","workspace-root-info"),el("strong","",name),el("span","live-muted",DeskI18n.t("Нужна установка hook и разрешение клиента"))),btn(DeskI18n.t("Конфигурация"),"small-btn",()=>lifecyclePreview(provider)),put(el("label","native-switch"),toggle,el("span",""))));}const advancedSettings=fold(DeskI18n.t("Дополнительные настройки"),"workspace-advanced",false);advancedSettings.append(hooks);
     const systemToggle=el("input");systemToggle.type="checkbox";systemToggle.checked=ws.system_monitor===true;systemToggle.setAttribute("aria-label",DeskI18n.t("Состояние компьютера"));
@@ -1068,7 +1073,37 @@ function paintManaged(){
         return;
     }
     const panel=$("#managed-live-panel");if(panel&&page==="live")replaceView(panel,managedLivePanel());}
-async function loadManagedLive(){if(managedLoading||!["live","overview"].includes(page)||$("#modal").open)return;managedLoading=true;try{const next=await api("/api/managed-live",{}),sig=JSON.stringify({...next,observed_at:null}),changed=sig!==managedSignature||!!managedError;managedReading=next;managedSignature=sig;managedError="";updateLiveBadge();if(changed)paintManaged();}catch(e){managedError=e.message;updateLiveBadge();paintManaged();}finally{managedLoading=false;}}
+// shortcut: the browser shows the notices, so one Agentenda tab must stay open; a native app can lift that.
+const noticesOn=()=>window.Notification?.permission==="granted"&&localStorage.getItem("desk.notices")==="on";
+const noticesOffered=()=>!!window.Notification&&!noticesOn()&&Notification.permission!=="denied"&&localStorage.getItem("desk.notices")!=="off";
+async function setNotices(on){
+    if(on&&(!window.Notification||await Notification.requestPermission()!=="granted")){
+        toast(DeskI18n.t("Браузер не разрешил уведомления. Разреши их для этой страницы в настройках браузера."),true);
+        return false;
+    }
+    localStorage.setItem("desk.notices",on?"on":"off");
+    if(on){
+        new Notification(DeskI18n.t("Уведомления включены"),{body:DeskI18n.t("Сообщим, когда задача закончится или остановится.")});
+        toast(DeskI18n.t("Включено. Если уведомление не появилось, разреши их браузеру в Системных настройках Mac."));
+    }
+    render();
+    return on;
+}
+const taskStates=new Map();
+function notifyTasks(items){
+    for(const item of items){
+        if(!item.flow)continue;
+        const before=taskStates.get(item.key);
+        taskStates.set(item.key,item.state);
+        if(before!=="active"||!["attention","failed"].includes(item.state)||item.stopped||!noticesOn())continue;
+        if(document.hasFocus()&&["live","overview"].includes(page))continue;   // already on screen
+        const failed=item.state==="failed";
+        const notice=new Notification(failed?DeskI18n.t("Задача остановилась"):DeskI18n.t("Нужно твоё решение"),
+            {body:failed?item.title+". "+item.flow.note:item.title,tag:item.key});
+        notice.onclick=()=>{window.focus();notice.close();if(!$("#modal").open)item.open();};
+    }
+}
+async function loadManagedLive(){if(managedLoading||!noticesOn()&&(!["live","overview"].includes(page)||$("#modal").open))return;managedLoading=true;try{const next=await api("/api/managed-live",{}),sig=JSON.stringify({...next,observed_at:null}),changed=sig!==managedSignature||!!managedError;managedReading=next;managedSignature=$("#modal").open?"":sig;managedError="";updateLiveBadge();if(data)notifyTasks(homeTasks());if(changed)paintManaged();}catch(e){managedError=e.message;updateLiveBadge();paintManaged();}finally{managedLoading=false;}}
 const symbolPaths={
     projects:["M4 7.5c0-1.1.9-2 2-2h4l2 2h6c1.1 0 2 .9 2 2v7c0 1.1-.9 2-2 2H6c-1.1 0-2-.9-2-2z"],
     session:["M4 12h4l2.5-5 3 10 2.5-5H20","M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"],
@@ -1457,7 +1492,7 @@ function homeTasks(){
         const route=routeOf(j,attempts),routed=routeState(j,route,runOpen(j)),id=attempts.find(a=>a.route===route)?.id;
         if(routed&&run){
             const flow=taskFlow(route,routed,attempts);
-            items.push({key,run:run.id,title:run.title,meta:j.project_name+" · "+(route.local_model||named("Codex",route.agent)),state:routed,flow,graph,attempts:attempts.length,at:run.created_at,stale:!!managedError,
+            items.push({key,run:run.id,stopped:route.status==="cancelled",title:run.title,meta:j.project_name+" · "+(route.local_model||named("Codex",route.agent)),state:routed,flow,graph,attempts:attempts.length,at:run.created_at,stale:!!managedError,
                 details:[flow.note,flow.usage],
                 action:routed==="active"?DeskI18n.t("Остановить"):routed==="attention"?DeskI18n.t("Проверить и принять"):DeskI18n.t("Что случилось"),
                 open:()=>routed==="active"?stopTask(id):openResult(id,run).catch(e=>toast(resultReason(e.message),true)),disabled:route.status==="cancelling"});
@@ -2056,6 +2091,10 @@ function live(){
         if(main&&rows[0].flow&&["attention","failed"].includes(state)){list[0].querySelector(".home-action").classList.add("home-main");main=false;}
         if(state==="done")root.append(put(fold(label+" · "+rows.length,"home-done"),put(section,...list)));
         else root.append(put(section,el("h2","",label),...list));
+        if(state==="active"&&rows[0].flow&&noticesOffered()){
+            const ask=btn(DeskI18n.t("Сообщить, когда закончится"),"work-link",()=>setNotices(true));
+            ask.dataset.agent="notices-on";section.append(ask);
+        }
     }
     if(liveReport)clock.textContent=DeskI18n.t("Обновлено в ")+currentTime(liveReport.checked_at);
     return root;
