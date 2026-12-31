@@ -647,6 +647,7 @@ button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-vis
 .orbit-chip[data-state=attention]::before { background:#db8c36; transform:rotate(45deg); border-radius:1px; }
 .orbit-chip[data-state=active]::before { background:var(--accent); }
 .orbit-chip[data-state=done]::before { background:#509b80; }
+.orbit-chip[aria-pressed=true] { border-color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent); }
 .orbit-chip:hover,.orbit-preview:hover { background:color-mix(in srgb,var(--accent) 8%,var(--surface)); }
 .orbit-preview { width:100%; min-height:48px; background:var(--surface); padding:10px 16px; border-bottom:1px solid var(--line); border-radius:0; text-align:left; color:var(--ink); font-size:13px; }
 .orbit-preview strong { font-size:14px; }

@@ -330,6 +330,16 @@ class HomeScreenTests(unittest.TestCase):
             console.log(JSON.stringify([...new Set(bad)].slice(0,12)));""")
         self.assertEqual(bad, [])
 
+    def test_the_team_map_can_show_one_group_of_agents(self):
+        found = self.node('const DeskI18n={t:x=>x};' + section('const teamGroups=', '// A small team stands in a circle') + """
+            const agents=[{id:"c",status:"recorded",parent_id:"b"},{id:"b",status:"finished",parent_id:"a"},{id:"a",status:"recorded",parent_id:"main"},
+                {id:"d",status:"stale",parent_id:"gone"},{id:"e",status:"recorded",parent_id:"f"},{id:"f",status:"finished",parent_id:"e"}];
+            const ids=group=>shownAgents(agents,group).map(a=>a.id).join("");
+            const above=(id,group)=>shownParent(agents.find(a=>a.id===id),agents,shownAgents(agents,group));
+            console.log(JSON.stringify([ids(""),ids("active"),ids("idle"),above("c",""),above("c","active"),above("a","active"),above("d","attention"),above("e","done"),above("f","done")]));""")
+        # An empty group shows everybody; a hidden parent gives way to the next visible one, then to the main agent.
+        self.assertEqual(found, ['abcdef', 'ace', 'abcdef', 'b', 'a', None, None, 'f', None])
+
     def test_a_running_session_is_not_listed_twice(self):
         rows = self.node(section('function liveBesideWorks(', 'async function loadWorks(') + """console.log(JSON.stringify(
             liveBesideWorks([{key:'a'},{key:'b',team:true},{key:'c'}],[{session_id:'a'},{session_id:'b'}]).map(x=>x.key)))""")

@@ -149,7 +149,6 @@ window.AgentDeskEnglish=Object.freeze({
   "Команда Codex": "Codex team",
   "Редактор": "Editor",
   "Готово": "Done",
-  "Показать следующего агента": "Show next agent",
   "Внимание": "Attention",
   "Прочие": "Other",
   "UX-дизайнер": "UX designer",
@@ -1685,6 +1684,8 @@ window.AgentDeskEnglish=Object.freeze({
   "Сообщить, когда закончится": "Notify me when it finishes",
   "Уведомления о задачах": "Task notifications",
   "Когда задача с кодом ждёт твоего решения или остановилась. Вкладка Agentenda должна быть открыта.": "When a code task needs your decision or has stopped. Keep an Agentenda tab open.",
+  "Показать всю команду": "Show the whole team",
+  "Показать только этих агентов": "Show only these agents",
   "Лимит Claude закончился. Вернётся ": "Claude limit reached. Back ",
   "Лимит Codex закончился. Вернётся ": "Codex limit reached. Back "
 });

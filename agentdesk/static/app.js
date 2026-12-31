@@ -2512,6 +2512,26 @@ function providerGraph(s,caption){
     return put(root,head,stage,el("p","mini",DeskI18n.t("Модели из команд запуска. Кэш входит во входные токены. Нажми на агента, чтобы открыть ответ.")));
 }
 
+const teamGroups=[
+    ["attention",DeskI18n.t("Внимание"),["failed","stale"]],
+    ["active",DeskI18n.t("В работе"),["recorded"]],
+    ["done",DeskI18n.t("Готово"),["finished"]],
+    ["idle",DeskI18n.t("Прочие"),["stopped","not_finished"]]
+];
+let teamFilter={session:"",group:""};
+function shownAgents(agents,group){
+    const states=teamGroups.find(([key])=>key===group)?.[2]||[],some=agents.filter(a=>states.includes(a.status));
+    return (some.length?some:[...agents]).sort((a,b)=>a.id.localeCompare(b.id));
+}
+// The closest visible agent above, or null for the main one.
+function shownParent(agent,agents,shown){
+    const seen=new Set([agent.id]);
+    for(let id=agent.parent_id;id&&!seen.has(id);id=agents.find(a=>a.id===id)?.parent_id){
+        if(shown.some(a=>a.id===id))return id;
+        seen.add(id);
+    }
+    return null;
+}
 // A small team stands in a circle; a bigger one in rows that follow the shape of the window.
 function teamLayout(n,width,height,[cw,ch],[mw,mh]){
     if(n<10){
@@ -2580,12 +2600,6 @@ function orbitWorkspace(r){
     const view=el("div","orbit-svg"),plane=el("div","orbit-plane"),svg=inkShape(plane,"svg",{class:"orbit-lines","aria-hidden":"true"});
     view.setAttribute("role","group");stage.append(put(view,plane));
     const stats=el("div","orbit-stats");
-    const groups=[
-        ["attention",DeskI18n.t("Внимание"),["failed","stale"]],
-        ["active",DeskI18n.t("В работе"),["recorded"]],
-        ["done",DeskI18n.t("Готово"),["finished"]],
-        ["idle",DeskI18n.t("Прочие"),["stopped","not_finished"]]
-    ];
     const preview=btn("","orbit-preview",()=>previewAgent?showAgent(previewAgent,s):mainAgent(s));
     let previewAgent;
     function inspect(a){
@@ -2597,19 +2611,17 @@ function orbitWorkspace(r){
         preview.title=[name,status,task].filter(Boolean).join(" · ");
         for(const [id,{node}] of buttons)node.classList.toggle("inspected",id===(a?.id||s.session_id));
     }
-    for(const [key,label,states] of groups){
-        const members=s.agents.filter(a=>states.includes(a.status));
-        if(!members.length)continue;
-        let next=0;
-        const chip=btn("", "orbit-chip",()=>{
-            const a=members[next++%members.length];
-            inspect(a);
-            const point=points.get(a.id);
-            if(camera&&point)camera.reset();
-        });
-        chip.dataset.state=key;
-        chip.title=DeskI18n.t("Показать следующего агента");
-        chip.append(el("b","",String(members.length)),el("span","",label));
+    // An emptied group shows everybody again and does not switch itself back on later.
+    if(!s.agents.some(a=>teamGroups.find(([key])=>key===teamFilter.group)?.[2].includes(a.status)))teamFilter={session:"",group:""};
+    const chosen=!liveError&&teamFilter.session===s.session_id?teamFilter.group:"",ordered=shownAgents(s.agents,chosen);
+    for(const [key,label,states] of teamGroups){
+        const count=s.agents.filter(a=>states.includes(a.status)).length;
+        if(!count)continue;
+        const on=chosen===key,chip=btn("","orbit-chip",()=>{teamFilter={session:s.session_id,group:on?"":key};render();});
+        chip.dataset.state=key;chip.dataset.agent="team-filter:"+key;
+        chip.setAttribute("aria-pressed",String(on));
+        chip.title=on?DeskI18n.t("Показать всю команду"):DeskI18n.t("Показать только этих агентов");
+        chip.append(el("b","",String(count)),el("span","",label));
         stats.append(chip);
     }
     if(liveError)stats.replaceChildren(DeskI18n.t("Снимок устарел"));
@@ -2629,7 +2641,6 @@ function orbitWorkspace(r){
     const timeline=teamTimeline(s);
     root.append(head,bar,stage,timeline);
     stage.prepend(preview);
-    const ordered=[...s.agents].sort((a,b)=>a.id.localeCompare(b.id));
     const points=new Map(),buttons=new Map();
     const lines=inkShape(svg,"g",{class:"orbit-wires"});
     const compact=window.innerWidth<820&&ordered.length>=10,cardSize=compact?[82,68]:[144,92],mainSize=compact?[140,110]:[174,118];
@@ -2661,8 +2672,7 @@ function orbitWorkspace(r){
         lines.replaceChildren();
         for(const a of ordered){
             if(a.relationship==="unlinked")continue;
-            const parent=a.parent_id&&a.parent_id!==s.session_id?a.parent_id:null,start=points.get(parent||s.session_id),end=points.get(a.id);
-            if(!start)continue;
+            const parent=shownParent(a,s.agents,ordered),start=points.get(parent||s.session_id),end=points.get(a.id);
             const path=inkShape(lines,"path",{d:teamWire(start,parent?{x:end.x,y:end.y}:end),
                 class:!liveError&&a.status==="recorded"?"flow":""});
             if(["failed","stale"].includes(a.status))path.classList.add("problem");
@@ -2673,7 +2683,7 @@ function orbitWorkspace(r){
             node.onpointerleave=node.onblur=()=>highlight(false);
         }
         lines.append(...lines.querySelectorAll(".problem,.flow"));
-        const key=[s.session_id,ordered.length,Math.round(map.width),Math.round(map.height)].join(":");
+        const key=[s.session_id,chosen,ordered.length,Math.round(map.width),Math.round(map.height)].join(":");
         if(!cameras.has(key))cameras.set(key,{zoom:1,x:0,y:0});
         camera.show(map.width,map.height,cameras.get(key));
     }
